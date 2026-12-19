@@ -94,8 +94,10 @@ const RAIL = ['Tech Support','Installations','Warehouse','Engineer','RCA','Close
 const TEAMS = [['tech','Tech Support'],['installs','Installations'],['warehouse','Warehouse'],['engineer','Engineer'],['care','Customer Care'],['lead','Team Lead'],['register','RCA Register']];
 const stageOf = c => STAGES.find(s => s.id === c.stage);
 // Sample stock levels. Signed in, they come from the Knack Parts table instead.
-const STOCK = Object.fromEntries(PARTS.map((n, i) => [n, { Receiver: 0, 'Heating element': 0 }[n] ?? (i % 5) + 2]));
-const stockOf = n => STOCK[n] ?? 0;
+const partKey = n => String(n || '').trim().replace(/\s+/g, ' ').toLowerCase();
+const STOCK = Object.fromEntries(PARTS.map((n, i) => [partKey(n), { Receiver: 0, 'Heating element': 0 }[n] ?? (i % 5) + 2]));
+const stockOf = n => STOCK[partKey(n)] ?? 0;
+const listed = n => partKey(n) in STOCK;
 const shortParts = (parts = [], qty = {}) => parts.filter(n => stockOf(n) < (qty[n] || 1));
 // 'check' means not yet issued: ready when everything is in stock.
 const partsReady = c => c.partsStatus === 'allocated' || c.partsStatus === 'none' || (c.partsStatus === 'check' && !shortParts(c.parts, c.qty).length);
@@ -217,12 +219,44 @@ const Section = ({ title, team, aside, children }) => <section className="border
 const Facts = ({ rows, cols = 'sm:grid-cols-3' }) => <dl className={cx('grid grid-cols-2 gap-x-6 gap-y-3', cols)}>{rows.map(([k, v]) => <div key={k} className="border-t border-line pt-1"><dt className="text-xs text-mute">{k}</dt><dd className="break-words">{v === '' || v == null ? 'Not set' : v}</dd></div>)}</dl>;
 const Missing = ({ list }) => list.length ? <p className="text-sm text-mute">Still needed: {list.join(', ')}.</p> : null;
 
-function PartsPicker({ value, onChange, qty = {}, onQty }) {
+// Parts by trade. Anything in the parts list that is not plumbing is electrical.
+const PLUMBING_PARTS = ['Immersion element','Pump','Timer','Expansion vessel','Pressure relief valve','Diverter valve','Isolator switch','Flow switch','Anode'];
+const forTrade = (name, trade) => !trade || trade === 'Both' || !PARTS.includes(name) || (trade === 'Plumbing') === PLUMBING_PARTS.includes(name);
+
+// Standard job remarks. Sample wording until the office list is supplied.
+const REMARKS = [
+  { trade: 'Electrical', text: 'Check the electrical supply, fuse and isolator.' },
+  { trade: 'Electrical', text: 'Check the consumer unit for tripping.' },
+  { trade: 'Electrical', text: 'Test the thermostat and receiver. Pair again if needed.' },
+  { trade: 'Electrical', text: 'Test the heating element and thermal cut-out.' },
+  { trade: 'Electrical', text: 'Test the PCB and display.' },
+  { trade: 'Plumbing', text: 'Find and repair the leak.' },
+  { trade: 'Plumbing', text: 'Check system pressure and expansion vessel.' },
+  { trade: 'Plumbing', text: 'Check the pump and diverter valve.' },
+  { trade: 'Plumbing', text: 'Check the pressure relief valve.' },
+];
+const remarksFor = trade => REMARKS.filter(r => !trade || trade === 'Both' || r.trade === trade).map(r => r.text);
+// Which remarks the phone diagnosis points to: [words in the question, answer, remark].
+const SIGNS = [
+  ['consumer unit', 'No', 1], ['re-pairing', 'No', 2], ['receiver lit', 'No', 2], ['thermostat at maximum', 'No', 2],
+  ['power now restored', 'No', 0], ['power at the', 'No', 0], ['fuse been checked', 'No', 0], ['isolator switched on', 'No', 0],
+  ['after a reset', 'No', 4], ['resetting the timer', 'No', 3], ['using boost', 'No', 3],
+  ['leak or dripping', 'Yes', 5], ['pressure in the normal', 'No', 6], ['calling for heat', 'No', 2],
+];
+const suggestedRemarks = (diagnosis, trade) => {
+  const hits = SIGNS.filter(([words, answer]) => diagnosis.some(d => d.includes(words) && d.endsWith(' ' + answer))).map(x => REMARKS[x[2]].text);
+  return remarksFor(trade).filter(t => hits.includes(t));
+};
+
+const Replacement = ({ product, value, onChange }) => <Field label="Replacement product" className="max-w-md">
+  <Select value={value} onChange={onChange} options={PRODUCTS[product]?.models || CATALOGUE.map(p => p.model)} /></Field>;
+
+function PartsPicker({ value, onChange, qty = {}, onQty, trade }) {
   const [custom, setCustom] = useState('');
-  const options = [...new Set([...PARTS, ...value])];
+  const options = [...new Set([...PARTS.filter(n => forTrade(n, trade)), ...value])];
   const add = () => { const p = custom.trim(); if (p && !value.includes(p)) onChange([...value, p]); setCustom(''); };
   return <div><Choice label="Parts" multi options={options} value={value} onChange={onChange} />
-    {value.length > 0 && <ul className="mt-3 max-w-md border-t-2 border-ink">{value.map(n => <li key={n} className="flex items-center gap-3 py-1 border-b border-line"><span className="text-sm text-mute w-16">{partCode(n)}</span><span className="flex-1">{n}</span><Badge tone={stockOf(n) >= (qty[n] || 1) ? 'blue' : 'red'}>{stockOf(n) ? `In stock: ${stockOf(n)}` : 'Out of stock: 0'}</Badge><label className="flex items-center gap-2 text-sm">Qty<input type="number" min="1" aria-label={'Quantity of ' + n} className="w-20 min-h-[44px] bg-white border border-ink px-2 text-base" value={qty[n] ?? 1} onChange={e => onQty({ ...qty, [n]: e.target.value })} onBlur={e => onQty({ ...qty, [n]: Math.max(1, Math.round(+e.target.value) || 1) })} /></label></li>)}</ul>}
+    {value.length > 0 && <ul className="mt-3 max-w-md border-t-2 border-ink">{value.map(n => <li key={n} className="flex items-center gap-3 py-1 border-b border-line"><span className="text-sm text-mute w-16">{partCode(n)}</span><span className="flex-1">{n}</span><Badge tone={stockOf(n) >= (qty[n] || 1) ? 'blue' : 'red'}>{stockOf(n) ? `In stock: ${stockOf(n)}` : listed(n) ? 'Out of stock: 0' : 'Not in Knack Parts: 0'}</Badge><label className="flex items-center gap-2 text-sm">Qty<input type="number" min="1" aria-label={'Quantity of ' + n} className="w-20 min-h-[44px] bg-white border border-ink px-2 text-base" value={qty[n] ?? 1} onChange={e => onQty({ ...qty, [n]: e.target.value })} onBlur={e => onQty({ ...qty, [n]: Math.max(1, Math.round(+e.target.value) || 1) })} /></label></li>)}</ul>}
     <div className="flex gap-2 mt-2 max-w-sm"><input aria-label="Add a part not listed" placeholder="Part not listed" className={fieldCls} value={custom} onChange={e => setCustom(e.target.value)} onKeyDown={e => e.key === 'Enter' && add()} /><Button variant="outline" onClick={add}>Add</Button></div></div>;
 }
 
@@ -307,6 +341,7 @@ function NewCall({ live, cases, onCancel, onSave, onHandover, onContext }) {
   const [needed, setNeeded] = useState(''), [visit, setVisit] = useState('');
   const [remedy, setRemedy] = useState(''), [parts, setParts] = useState([]), [qty, setQty] = useState({});
   const [procure, setProcure] = useState(false);
+  const [model, setModel] = useState(''), [remarks, setRemarks] = useState(null), [internal, setInternal] = useState('');
   const [chargeable, setChargeable] = useState(''), [reason, setReason] = useState(''), [notes, setNotes] = useState('');
   const go = n => { setStep(n); scrollTo(0, 0); };
   const [searching, setSearching] = useState(false), [searchError, setSearchError] = useState('');
@@ -329,12 +364,19 @@ function NewCall({ live, cases, onCancel, onSave, onHandover, onContext }) {
     const covered = inCover(cust, product);
     setChargeable(c => c || (covered ? 'No' : 'Yes')); setReason(r => r || (covered ? '' : 'Out of warranty'));
   };
-  const jobParts = remedy === 'Product replacement' ? [`Replacement ${product?.model}`] : remedy === 'Parts required' ? parts : [];
-  const missing = visit !== 'yes' ? [] : [!remedy && 'what is required', remedy === 'Parts required' && !parts.length && 'which parts', !needed && 'who is needed', !chargeable && 'chargeable', chargeable === 'Yes' && !reason && 'charge reason', !notes.trim() && 'diagnostic notes'].filter(Boolean);
+  const jobParts = remedy === 'Product replacement' ? [`Replacement ${model || product?.model}`] : remedy === 'Parts required' ? parts : [];
+  // The job sheet is written from the diagnosis and choices. Extra notes are added at the end.
+  const picked = (remarks ?? suggestedRemarks(diagnosis(), needed)).filter(t => remarksFor(needed).includes(t));
+  const jobText = !product ? '' : [
+    `${issue === 'Heating' ? 'No heating' : 'No hot water'} on ${productName(product)}.`,
+    ...jobParts.map(n => remedy === 'Product replacement' ? `Replace the unit with ${model || product.model}.` : `Replace ${n}, quantity ${qty[n] || 1}.`),
+    ...picked, notes.trim()].filter(Boolean).join('\n');
+  const changeTrade = v => { setNeeded(v); setParts(list => list.filter(n => forTrade(n, v))); setRemarks(null); setProcure(false); };
+  const missing = visit !== 'yes' ? [] : [!remedy && 'what is required', remedy === 'Parts required' && !parts.length && 'which parts', !needed && 'who is needed', !chargeable && 'chargeable', chargeable === 'Yes' && !reason && 'charge reason', !jobParts.length && !picked.length && !notes.trim() && 'a job remark or note'].filter(Boolean);
   const save = resolved => onSave({
     customerId: cust.id, custRef: cust.custRef, name: cust.name, address: `${cust.line1}, ${cust.town}`, postcode: cust.postcode, phone: cust.phone, heatcare: !!cust.heatcare,
     product: product.product, model: product.model, installDate: product.installDate, installer: product.fitter,
-    issue: issue === 'Heating' ? 'No Heating' : 'No Hot Water', fault: notes.trim(),
+    issue: issue === 'Heating' ? 'No Heating' : 'No Hot Water', fault: resolved ? notes.trim() : jobText, internal: internal.trim(),
     needed: resolved ? '' : needed, remedy: resolved ? 'Resolved on the phone' : remedy,
     chargeable: !resolved && chargeable === 'Yes' ? reason : 'Not chargeable', parts: resolved ? [] : jobParts, qty: resolved ? {} : qty, procure: !resolved && procure && shortParts(jobParts, qty).length > 0,
   }, diagnosis(), resolved);
@@ -351,7 +393,7 @@ function NewCall({ live, cases, onCancel, onSave, onHandover, onContext }) {
       {searchError && <p role="alert" className="font-bold text-red">{searchError}</p>}
       {!live && <p className="text-sm text-mute">Sample postcodes: TD9 7XX, LE16 9XX, LE15 6XX.</p>}
       {matches && !matches.length && <p role="alert" className="font-bold">No customer at {postcode.toUpperCase()}. Check the postcode with the caller.</p>}
-      {matches?.map(m => <button type="button" key={m.custRef} className="block w-full text-left border-2 border-ink bg-white p-4 hover:shadow-[4px_4px_0_#141414]" onClick={() => { setCust(m); setOkName(false); setOkLine(false); setPick(null); setIssue(''); setAnswers({}); setVisit(''); setNeeded(''); setRemedy(''); setParts([]); setQty({}); setChargeable(''); setReason(''); setNotes(''); setHandover(''); go(1); }}><b>{m.name}</b><span className="block text-sm">{m.line1}, {m.town}</span></button>)}
+      {matches?.map(m => <button type="button" key={m.custRef} className="block w-full text-left border-2 border-ink bg-white p-4 hover:shadow-[4px_4px_0_#141414]" onClick={() => { setCust(m); setOkName(false); setOkLine(false); setPick(null); setIssue(''); setAnswers({}); setVisit(''); setNeeded(''); setRemedy(''); setParts([]); setQty({}); setChargeable(''); setReason(''); setNotes(''); setHandover(''); setModel(''); setRemarks(null); setInternal(''); setProcure(false); go(1); }}><b>{m.name}</b><span className="block text-sm">{m.line1}, {m.town}</span></button>)}
     </div>}
 
     {step === 1 && <div className="space-y-4">
@@ -397,14 +439,18 @@ function NewCall({ live, cases, onCancel, onSave, onHandover, onContext }) {
       {visit === 'yes' && <>
         <Choice label="Is it chargeable?" options={['Yes','No']} value={chargeable} onChange={setChargeable} />
         {chargeable === 'Yes' && <Choice label="Reason for charge" options={CHARGEABLE.slice(1)} value={reason} onChange={setReason} />}
-        <Choice label="What is required?" options={['Parts required','Product replacement','Remedial work only']} value={remedy} onChange={setRemedy} />
-        {remedy === 'Parts required' && <PartsPicker value={parts} onChange={setParts} qty={qty} onQty={setQty} />}
-        {remedy === 'Product replacement' && <p className="border-l-4 border-yellow pl-3">Warehouse will be asked to confirm a replacement {product.model}.</p>}
+        <Choice label="Who is needed?" options={['Electrical','Plumbing','Both']} value={needed} onChange={changeTrade} />
+        {needed && <Choice label="What is required?" options={['Parts required','Product replacement','Remedial work only']} value={remedy} onChange={v => { setRemedy(v); setProcure(false); }} />}
+        {needed && remedy === 'Parts required' && <PartsPicker trade={needed} value={parts} onChange={setParts} qty={qty} onQty={setQty} />}
+        {needed && remedy === 'Product replacement' && <Replacement product={product.product} value={model || product.model} onChange={setModel} />}
         <Procure parts={jobParts} qty={qty} requested={procure} onProcure={() => setProcure(true)} />
-        <Choice label="Who is needed?" options={['Electrical','Plumbing','Both']} value={needed} onChange={setNeeded} />
+        {needed && remedy && <Choice label="Job to be done" multi options={remarksFor(needed)} value={picked} onChange={setRemarks} />}
       </>}
-      {visit && <Field label="Diagnostic notes"><Textarea value={notes} onChange={setNotes} /></Field>}
-      {visit === 'yes' && <div className="space-y-2">
+      {visit === 'yes' && <Field label="Additional note for the installer" hint="Only if the standard remarks do not cover it."><Textarea value={notes} onChange={setNotes} /></Field>}
+      {visit === 'no' && <Field label="Resolution notes"><Textarea value={notes} onChange={setNotes} /></Field>}
+      {visit && <Field label="Internal note" hint="Not shown to the installer."><Textarea value={internal} onChange={setInternal} /></Field>}
+      {visit === 'yes' && needed && remedy && <div className="border-2 border-ink bg-white p-3"><h3 className="font-bold text-sm mb-1">Job sheet will read</h3><p className="whitespace-pre-line">{jobText}</p></div>}
+{visit === 'yes' && <div className="space-y-2">
         <Button variant="accent" size="lg" disabled={missing.length > 0} onClick={() => save(false)}>Request date and installer</Button>
         {jobParts.length > 0 && <p className="text-sm">{shortParts(jobParts, qty).length ? 'Installations can offer dates only after Warehouse gives a delivery date.' : 'Parts are in stock, so Installations can offer dates now.'}</p>}
         <Missing list={missing} /></div>}
@@ -457,7 +503,7 @@ function SecondVisit({ c, act }) {
   const [parts, setParts] = useState(c.parts), [due, setDue] = useState(c.partsDate || ''), [qty, setQty] = useState(c.qty || {});
   if (partsReady(c)) return <p>{c.partsStatus === 'none' ? 'No parts needed for this visit.' : c.partsStatus === 'check' ? 'Parts are in stock.' : `Allocated: ${partList(c.parts, c.qty)}.`}</p>;
   return <div className="space-y-4">{c.partsStatus === 'hold' && <p><Badge tone="red">On hold since {fmt(c.holdDate)}. {c.partsDate ? 'Parts due ' + fmt(c.partsDate) : 'No delivery date yet'}</Badge></p>}
-    <PartsPicker value={parts} onChange={setParts} qty={qty} onQty={setQty} />
+    <PartsPicker trade={c.needed} value={parts} onChange={setParts} qty={qty} onQty={setQty} />
     <div className="flex flex-wrap gap-3 items-end">
       <Button variant="accent" onClick={() => act({ parts, qty, partsStatus: parts.length ? 'allocated' : 'none', ...(c.partsStatus === 'hold' ? { releaseDate: today() } : {}) }, parts.length ? `Allocated ${parts.join(', ')}` : 'No parts needed')}>{parts.length ? 'Allocate and issue' : 'No parts needed'}</Button>
       <Field label="Out of stock: delivery date"><Input type="date" min={today()} value={due} onChange={setDue} /></Field>
@@ -470,7 +516,7 @@ function TriageAction({ c, act }) {
     <Field label="What needs doing"><Textarea value={fault} onChange={setFault} /></Field>
     <Choice label="Who is needed" options={['Electrical','Plumbing','Both']} value={needed} onChange={setNeeded} />
     <Choice label="Chargeable" options={CHARGEABLE} value={chargeable} onChange={setCh} />
-    <PartsPicker value={parts} onChange={setParts} qty={qty} onQty={setQty} />
+    <PartsPicker trade={needed} value={parts} onChange={setParts} qty={qty} onQty={setQty} />
     <Button variant="accent" disabled={!fault} onClick={() => act({ needed, parts, qty,fault, chargeable, stage: 'dates', partsStatus: parts.length ? 'check' : 'none' }, 'Triaged and sent to Installations')}>Send to Installations</Button></div>;
 }
 
@@ -634,19 +680,19 @@ function Overview({ cases, tabs, go, openCall }) {
 const canAmend = c => ['triage', 'dates', 'confirm', 'visit'].includes(c.stage) && !c.handover && (!c.visits.length || today() < c.visits[0].date);
 function Amend({ c, onSave }) {
   const [open, setOpen] = useState(false);
-  const start = () => ({ fault: c.fault, needed: c.needed, remedy: c.remedy || (c.parts.length ? 'Parts required' : 'Remedial work only'), parts: c.parts, qty: c.qty || {}, chargeable: c.chargeable, access: c.access || '' });
+  const start = () => ({ fault: c.fault, needed: c.needed, remedy: c.remedy || (c.parts.length ? 'Parts required' : 'Remedial work only'), parts: c.parts, qty: c.qty || {}, chargeable: c.chargeable, access: c.access || '', internal: c.internal || '', model: c.parts[0]?.startsWith('Replacement ') ? c.parts[0].slice(12) : c.model });
   const [f, setF] = useState(start);
   const set = k => v => setF(x => ({ ...x, [k]: v }));
   if (!open) return <Button variant="outline" size="sm" className="mt-3" onClick={() => { setF(start()); setOpen(true); }}>Amend ticket</Button>;
-  const parts = f.remedy === 'Product replacement' ? [`Replacement ${c.model}`] : f.remedy === 'Parts required' ? f.parts : [];
+  const parts = f.remedy === 'Product replacement' ? [`Replacement ${f.model}`] : f.remedy === 'Parts required' ? f.parts.filter(n => forTrade(n, f.needed)) : [];
   const qtyOf = (list, qty = {}) => JSON.stringify(list.map(n => [n, Number(qty[n]) || 1]).sort());
   const partsChanged = qtyOf(parts, f.qty) !== qtyOf(c.parts, c.qty);
   const before = start();
-  const changed = [f.fault.trim() !== c.fault && 'notes', f.needed !== before.needed && 'who is needed', f.remedy !== before.remedy && 'what is required', partsChanged && 'parts', f.chargeable !== before.chargeable && 'charge', f.access !== before.access && 'access notes'].filter(Boolean);
+  const changed = [f.fault.trim() !== c.fault && 'notes', f.needed !== before.needed && 'who is needed', f.remedy !== before.remedy && 'what is required', partsChanged && 'parts', f.chargeable !== before.chargeable && 'charge', f.access !== before.access && 'access notes', f.internal !== before.internal && 'internal note'].filter(Boolean);
   const short = partsChanged && shortParts(parts, f.qty).length > 0;
   const unbook = short && (c.visits.length > 0 || c.proposed.length > 0);
   const save = () => {
-    const changes = { fault: f.fault.trim(), needed: f.needed, remedy: f.remedy, chargeable: f.chargeable, access: f.access, parts, qty: f.qty };
+    const changes = { fault: f.fault.trim(), needed: f.needed, remedy: f.remedy, chargeable: f.chargeable, access: f.access, internal: f.internal.trim(), parts, qty: f.qty };
     if (partsChanged) Object.assign(changes, { partsStatus: parts.length ? 'check' : 'none', partsDate: undefined, holdDate: undefined, releaseDate: undefined });
     if (unbook) Object.assign(changes, { stage: 'dates', visits: [], proposed: [], agreed: undefined });
     onSave(changes, `Ticket amended: ${changed.join(', ')}` + (unbook ? '. Dates removed, parts not in stock' : ''));
@@ -654,12 +700,14 @@ function Amend({ c, onSave }) {
   };
   return <section className="mt-3 border-2 border-ink bg-white p-4 space-y-4">
     <h3 className="font-bold text-lg">Amend ticket {ticket(c.id)}</h3>
-    <Field label="Diagnostic notes"><Textarea value={f.fault} onChange={set('fault')} /></Field>
+    <Field label="Job to be done" hint="The installer sees this."><Textarea value={f.fault} onChange={set('fault')} /></Field>
     <Choice label="Who is needed?" options={['Electrical','Plumbing','Both']} value={f.needed} onChange={set('needed')} />
     <Choice label="What is required?" options={['Parts required','Product replacement','Remedial work only']} value={f.remedy} onChange={set('remedy')} />
-    {f.remedy === 'Parts required' && <PartsPicker value={f.parts} onChange={set('parts')} qty={f.qty} onQty={set('qty')} />}
+    {f.remedy === 'Parts required' && <PartsPicker trade={f.needed} value={f.parts} onChange={set('parts')} qty={f.qty} onQty={set('qty')} />}
+    {f.remedy === 'Product replacement' && <Replacement product={c.product} value={f.model} onChange={set('model')} />}
     <Choice label="Chargeable" options={CHARGEABLE} value={f.chargeable} onChange={set('chargeable')} />
     <Field label="Access notes for the fitter"><Textarea value={f.access} onChange={set('access')} /></Field>
+    <Field label="Internal note" hint="Not shown to the installer."><Textarea value={f.internal} onChange={set('internal')} /></Field>
     {unbook && <p role="alert" className="border-l-4 border-red pl-3 font-bold">These parts are not in stock. Saving removes the offered or booked date and sends the call back to Installations.</p>}
     <div className="flex flex-wrap gap-3"><Button variant="accent" disabled={!changed.length || !f.fault.trim() || (f.remedy === 'Parts required' && !parts.length)} onClick={save}>Save changes</Button><Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button></div>
   </section>;
@@ -692,11 +740,12 @@ function CaseView({ onAmend, onProcure, c, team, split, cases, act, saveDraft, s
     </section>
     </div><div>
     {c.handover ? <Section title="Reason for call"><p className="text-lg mb-4">{c.fault}</p><Facts rows={[['Phone', c.phone], ['Address', ` ${c.postcode}`]]} /></Section> : <Section title="Job sheet">
-      <p className="text-lg mb-4 max-w-2xl">{c.fault}</p>
+      <p className="text-lg mb-4 max-w-2xl whitespace-pre-line">{c.fault}</p>
       <Facts rows={[['Product', c.model], ['Issue', c.issue], ['Needed', c.needed], ['Required', c.remedy || 'Not set'], ['Chargeable', c.chargeable], ['Parts expected', partList(c.parts, c.qty) || 'None'], ['Phone', c.phone], ['Address', `${c.address || ''} ${c.postcode}`], ['Installed', fmt(c.installDate)], ['Visit', c.visits.length ? c.visits.map(v => `${fmt(v.date)} ${v.window || ''} ${v.fitter}`).join(', ') : 'Not booked'], ['Access notes', c.access || 'None']]} />
       {c.calls?.length > 0 && <div className="mt-5"><h4 className="font-bold mb-1">Customer calls</h4><ul className="text-sm border-t-2 border-ink">{[...c.calls].reverse().map((x, i) => <li key={i} className="flex flex-wrap gap-x-4 py-1 border-b border-line"><span className="text-mute">{fmt(x.date)} {x.time}</span><b>{x.outcome}</b><span>{x.note}</span></li>)}</ul></div>}
       {team !== 'installs' && c.diagnosis?.length > 0 && <details className="mt-4"><summary className="cursor-pointer font-bold">Phone diagnosis ({c.diagnosis.length} steps)</summary><ul className="mt-2 text-sm">{c.diagnosis.map(d => <li key={d} className="py-1 border-b border-line">{d}</li>)}</ul></details>}
     </Section>}
+    {(team === 'tech' || team === 'lead') && c.internal && <Section title="Internal note"><p className="border-l-4 border-yellow pl-3 whitespace-pre-line">{c.internal}</p><p className="text-sm text-mute mt-1">Not shown to the installer.</p></Section>}
     {(team === 'tech' || team === 'lead') && CUSTOMERS.some(x => x.custRef === c.custRef) && <Section title="Customer record"><details><summary className="cursor-pointer font-bold">Orders, products and previous calls</summary><div className="mt-4"><CustomerRecord cust={CUSTOMERS.find(x => x.custRef === c.custRef)} cases={cases} /></div></details></Section>}
     {team !== 'installs' && c.check && <Section title="Customer documents"><Button variant="outline" onClick={openSheet}>Service Call Checklist {ticket(c.id)}</Button></Section>}
     {team !== 'installs' && <Section title="History"><ul className="text-sm">{[...c.history].reverse().map((h, i) => <li key={i} className="flex gap-4 py-1 border-b border-line"><span className="text-mute w-24 shrink-0">{fmt(h.date)}</span>{h.text}</li>)}</ul>{!c.history.length && <p className="text-sm text-mute">No activity yet.</p>}</Section>}
@@ -937,7 +986,7 @@ async function findCustomers(postcode) {
 }
 
 // Bookings, parts, call log and history travel together in one Knack field (Booking Data).
-const BOOKING = ['fault', 'needed', 'remedy', 'chargeable', 'parts', 'qty', 'partsStatus', 'partsDate', 'holdDate', 'releaseDate', 'proposed', 'visits', 'calls', 'access', 'agreed', 'rejected', 'declineReason', 'history'];
+const BOOKING = ['internal', 'fault', 'needed', 'remedy', 'chargeable', 'parts', 'qty', 'partsStatus', 'partsDate', 'holdDate', 'releaseDate', 'proposed', 'visits', 'calls', 'access', 'agreed', 'rejected', 'declineReason', 'history'];
 const composeNotes = (fault, diagnosis = [], parts = [], qty = {}) => [fault, diagnosis.length ? `Phone diagnosis:\n${diagnosis.join('\n')}` : '', parts.length ? `Parts: ${parts.map(n => `${n} x${qty[n] || 1}`).join('; ')}` : ''].filter(Boolean).join('\n\n');
 const PARTS_STATUS = { check: 'To check', allocated: 'Allocated', none: 'Not needed', hold: 'On hold' };
 const pack = data => encodeURIComponent(JSON.stringify(data));
@@ -952,6 +1001,7 @@ async function updateCall(c, changes, text, who) {
   data.history = [...(data.history || []), { date: today(), text: `${text} (${who})` }];
   await saveCall({
     ...('fault' in changes && { field_255: composeNotes(changes.fault, c.diagnosis, changes.parts, changes.qty), field_256: changes.remedy, field_257: changes.needed, field_258: changes.chargeable }),
+    ...('internal' in changes && { field_484: changes.internal || ' ' }),
     field_483: pack(data), field_253: changes.stage && STAGES.find(x => x.id === changes.stage).label,
     field_259: PARTS_STATUS[changes.partsStatus], field_263: changes.access,
   }, c.rec);
@@ -981,7 +1031,8 @@ function toCase(r, cust = {}, members) {
 async function loadLive() {
   const [team, calls, parts] = await Promise.all([knackFetch(`${TEAM}?rows_per_page=100`), knackFetch(`${CALLS}?rows_per_page=1000`), knackFetch('/v1/objects/object_19/records?rows_per_page=1000')]);
   Object.keys(STOCK).forEach(n => delete STOCK[n]);
-  parts.records.forEach(r => { STOCK[r.field_293_raw] = Number(r.field_460_raw) || 0; });
+  // Part Name, or Part Code if the name was left blank.
+  parts.records.forEach(r => { STOCK[partKey(r.field_293_raw || r.field_292_raw)] = Number(r.field_460_raw) || 0; });
   const members = team.records.map(r => ({ id: r.id, name: [r.field_436_raw?.first, r.field_436_raw?.last].filter(Boolean).join(' ') })).filter(m => m.name);
   const ids = [...new Set(calls.records.map(r => linked(r.field_401_raw)).filter(Boolean))];
   const customers = Object.fromEntries(await Promise.all(ids.map(id => knackFetch(`${LEADS}/${id}`).then(r => [id, toCustomer(r)]))));
@@ -994,7 +1045,7 @@ const saveCall = (values, rec) => knackFetch(rec ? `${CALLS}/${rec}` : CALLS, { 
 const newCallValues = (f, diagnosis, resolved) => ({
   field_401: [f.customerId], field_252: 'Tech Support', field_253: resolved ? 'Closed' : 'Waiting for dates', field_254: f.issue, field_459: f.model,
   field_255: [f.fault, diagnosis.length ? `Phone diagnosis:\n${diagnosis.join('\n')}` : '', f.parts.length ? `Parts: ${f.parts.map(n => `${n} x${f.qty[n] || 1}`).join('; ')}` : ''].filter(Boolean).join('\n\n'),
-  field_483: pack({ holdDate: f.procure ? today() : undefined, history: [{ date: today(), text: resolved ? 'Resolved on the phone' : 'Date requested from Installations' + (f.procure ? '. Warehouse asked to procure parts' : '') }] }),
+  field_484: f.internal, field_483: pack({ internal: f.internal, holdDate: f.procure ? today() : undefined, history: [{ date: today(), text: resolved ? 'Resolved on the phone' : 'Date requested from Installations' + (f.procure ? '. Warehouse asked to procure parts' : '') }] }),
   field_256: resolved ? '' : f.remedy, field_257: f.needed, field_258: f.chargeable, field_259: resolved || !f.parts.length ? 'Not needed' : f.procure ? 'On hold' : 'To check', field_426: resolved,
 });
 
@@ -1018,7 +1069,7 @@ function App({ user }) {
   const [callNo, setCallNo] = useState(0);
   const [context, setContext] = useState(null);
   const [faqOpen, setFaqOpen] = useState(false);
-  const startCall = () => { setCreating(true); setCallNo(n => n + 1); setSel(null); setNotice(''); setContext(null); scrollTo(0, 0); };
+  const startCall = () => { if (user) refresh(); setCreating(true); setCallNo(n => n + 1); setSel(null); setNotice(''); setContext(null); scrollTo(0, 0); };
   const [sheet, setSheet] = useState(false);
   const [leadStatus, setLeadStatus] = useState('All'), [leadTeam, setLeadTeam] = useState('All'), [leadMember, setLeadMember] = useState('All');
   const [notice, setNotice] = useState('');
@@ -1070,7 +1121,7 @@ function App({ user }) {
   const create = (f, diagnosis, resolved) => {
     if (live) return saveNew(newCallValues(f, diagnosis, resolved), resolved ? 'resolved on the phone' : 'saved and sent for dates');
     const id = db.next, text = resolved ? 'Resolved on the phone. No visit needed' : 'Date and installer requested from Installations' + (f.procure ? '. Warehouse asked to procure parts' : '');
-    const c = { ...base(f), id, raised: today(), diagnosis, stage: resolved ? 'closed' : 'dates', closed: resolved ? today() : undefined, partsStatus: resolved || !f.parts.length ? 'none' : f.procure ? 'hold' : 'check', holdDate: f.procure ? today() : undefined, history: [{ date: today(), text }] };
+    const c = { ...base(f), id, raised: today(), diagnosis, stage: resolved ? 'closed' : 'dates', closed: resolved ? today() : undefined, partsStatus: resolved || !f.parts.length ? 'none' : f.procure ? 'hold' : 'check', internal: f.internal, holdDate: f.procure ? today() : undefined, history: [{ date: today(), text }] };
     setDb(d => ({ next: d.next + 1, cases: [...d.cases, c] }));
     open(id); setNotice(`${ticket(id)}: ${text}.`);
   };
