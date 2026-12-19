@@ -243,7 +243,7 @@ const inCover = (cust, p) => cust.heatcare || age(p.installDate, today()).months
 const accountStatus = cust => cust.status === 'Active' && cust.products.length && !cust.products.some(p => inCover(cust, p)) ? 'Out of Warranty' : cust.status;
 // Frozen and Cancelled accounts are not diagnosed or booked. They go to Customer Care.
 const isBarred = cust => !!cust && ['Frozen','Cancelled'].includes(cust.status);
-const STATUS_TONE ={ Active: 'blue', Frozen: 'yellow', Cancelled: 'red', 'Out of Warranty': 'yellow' };
+const STATUS_TONE ={ 'Not set': 'plain', Active: 'blue', Frozen: 'yellow', Cancelled: 'red', 'Out of Warranty': 'yellow' };
 
 // The heater flow comes from the troubleshooting document. The other two are sample steps until your flows are supplied.
 const HOT_WATER_STEPS = [['Is there power at the unit?', 'Check the display, isolator and fused spur.'], ['Is there hot water after resetting the timer?', ''], ['Is there hot water after using boost?', ''], ['Is there any leak or dripping from the unit?', '']];
@@ -278,7 +278,9 @@ function CustomerRecord({ cust, cases }) {
 /* ---------- Tech Support: take a call ---------- */
 const CALL_STEPS = ['Find','Verify','Record','Diagnose','Job sheet'];
 const squash = s => s.replace(/\s/g, '').toUpperCase();
-function NewCall({ cases, onCancel, onSave, onHandover, onContext }) {
+const CATALOGUE = Object.entries(PRODUCTS).flatMap(([product, v]) => v.models.map(model => ({ product, model, room: '', installDate: '' })));
+const productName = p => [p.model, p.room].filter(Boolean).join(', ');
+function NewCall({ live, cases, onCancel, onSave, onHandover, onContext }) {
   const [handover, setHandover] = useState('');
   const [step, setStep] = useState(0);
   const [postcode, setPostcode] = useState('');
@@ -290,21 +292,30 @@ function NewCall({ cases, onCancel, onSave, onHandover, onContext }) {
   const [remedy, setRemedy] = useState(''), [parts, setParts] = useState([]), [qty, setQty] = useState({});
   const [chargeable, setChargeable] = useState(''), [reason, setReason] = useState(''), [notes, setNotes] = useState('');
   const go = n => { setStep(n); scrollTo(0, 0); };
-  const search = () => setMatches(CUSTOMERS.filter(c => squash(c.postcode) === squash(postcode)));
-  const product = pick === null ? null : cust.products[pick];
+  const [searching, setSearching] = useState(false), [searchError, setSearchError] = useState('');
+  const search = async () => {
+    if (!live) return setMatches(CUSTOMERS.filter(c => squash(c.postcode) === squash(postcode)));
+    setSearching(true); setSearchError('');
+    try { setMatches(await findCustomers(postcode)); } catch (e) { setSearchError(e.message); }
+    setSearching(false);
+  };
+  const choices = !cust ? [] : cust.products.length || !cust.catalogue ? cust.products : CATALOGUE;
+  const product = pick === null ? null : choices[pick];
   useEffect(() => { onContext({ issue: issue === 'Heating' ? 'No Heating' : issue === 'Hot Water' ? 'No Hot Water' : '', product: product?.product }); }, [issue, pick]);
   const flow = product && issue ? stepsFor(issue, product.product) : null;
   const next = flow ? flow.steps.findIndex((_, i) => !answers[i]) : -1;
   const diagnosis = () => flow ? flow.steps.map((s, i) => answers[i] && `${i + 1}. ${s[0]} ${answers[i]}`).filter(Boolean) : [];
 
   const startJob = () => {
+    setVisit('yes');
+    if (!product.installDate && !cust.heatcare) return; // Cover unknown: the caller decides.
     const covered = inCover(cust, product);
-    setVisit('yes'); setChargeable(c => c || (covered ? 'No' : 'Yes')); setReason(r => r || (covered ? '' : 'Out of warranty'));
+    setChargeable(c => c || (covered ? 'No' : 'Yes')); setReason(r => r || (covered ? '' : 'Out of warranty'));
   };
   const jobParts = remedy === 'Product replacement' ? [`Replacement ${product?.model}`] : remedy === 'Parts required' ? parts : [];
   const missing = visit !== 'yes' ? [] : [!remedy && 'what is required', remedy === 'Parts required' && !parts.length && 'which parts', !needed && 'who is needed', !chargeable && 'chargeable', chargeable === 'Yes' && !reason && 'charge reason', !notes.trim() && 'diagnostic notes'].filter(Boolean);
   const save = resolved => onSave({
-    custRef: cust.custRef, name: cust.name, address: `${cust.line1}, ${cust.town}`, postcode: cust.postcode, phone: cust.phone, heatcare: !!cust.heatcare,
+    customerId: cust.id, custRef: cust.custRef, name: cust.name, address: `${cust.line1}, ${cust.town}`, postcode: cust.postcode, phone: cust.phone, heatcare: !!cust.heatcare,
     product: product.product, model: product.model, installDate: product.installDate, installer: product.fitter,
     issue: issue === 'Heating' ? 'No Heating' : 'No Hot Water', fault: notes.trim(),
     needed: resolved ? '' : needed, remedy: resolved ? 'Resolved on the phone' : remedy,
@@ -319,8 +330,9 @@ function NewCall({ cases, onCancel, onSave, onHandover, onContext }) {
 
     {step === 0 && <div className="space-y-4">
       <p className="text-xl font-bold">Ask for the postcode.</p>
-      <form className="flex gap-3 max-w-md" onSubmit={e => { e.preventDefault(); search(); }}><input autoFocus aria-label="Postcode" className={cx(fieldCls, 'uppercase text-xl')} value={postcode} onChange={e => { setPostcode(e.target.value); setMatches(null); }} /><Button type="submit" variant="accent" disabled={!postcode.trim()}>Search</Button></form>
-      <p className="text-sm text-mute">Sample postcodes: TD9 7XX, LE16 9XX, LE15 6XX.</p>
+      <form className="flex gap-3 max-w-md" onSubmit={e => { e.preventDefault(); search(); }}><input autoFocus aria-label="Postcode" className={cx(fieldCls, 'uppercase text-xl')} value={postcode} onChange={e => { setPostcode(e.target.value); setMatches(null); }} /><Button type="submit" variant="accent" disabled={!postcode.trim() || searching}>{searching ? 'Searching' : 'Search'}</Button></form>
+      {searchError && <p role="alert" className="font-bold text-red">{searchError}</p>}
+      {!live && <p className="text-sm text-mute">Sample postcodes: TD9 7XX, LE16 9XX, LE15 6XX.</p>}
       {matches && !matches.length && <p role="alert" className="font-bold">No customer at {postcode.toUpperCase()}. Check the postcode with the caller.</p>}
       {matches?.map(m => <button type="button" key={m.custRef} className="block w-full text-left border-2 border-ink bg-white p-4 hover:shadow-[4px_4px_0_#141414]" onClick={() => { setCust(m); setOkName(false); setOkLine(false); setPick(null); setIssue(''); setAnswers({}); setVisit(''); setNeeded(''); setRemedy(''); setParts([]); setQty({}); setChargeable(''); setReason(''); setNotes(''); setHandover(''); go(1); }}><b>{m.name}</b><span className="block text-sm">{m.line1}, {m.town}</span></button>)}
     </div>}
@@ -339,13 +351,19 @@ function NewCall({ cases, onCancel, onSave, onHandover, onContext }) {
       {isBarred(cust) ? <div className="space-y-3">
         <Field label="Why is the customer calling?"><Textarea value={handover} onChange={setHandover} /></Field>
         <Button variant="accent" size="lg" disabled={!handover.trim()} onClick={() => onHandover(cust, handover.trim())}>Pass to Customer Care</Button>
-      </div> : <Button variant="accent" size="lg" disabled={!cust.products.length} onClick={() => go(3)}>Start diagnosis</Button>}
+      </div> : <Button variant="accent" size="lg" disabled={!cust.products.length && !cust.catalogue} onClick={() => go(3)}>Start diagnosis</Button>}
     </div>}
 
     {step === 3 && <div className="space-y-6">
       <Choice label="What is the issue?" options={['Heating','Hot Water']} value={issue} onChange={v => { setIssue(v); setAnswers({}); }} />
-      <Choice label="Which product?" options={cust.products.map(p => `${p.model}, ${p.room}`)} value={product && `${product.model}, ${product.room}`} onChange={v => { setPick(cust.products.findIndex(p => `${p.model}, ${p.room}` === v)); setAnswers({}); setRemedy(''); setChargeable(''); setReason(''); setVisit(''); }} />
-      {flow && <Section title="Phone diagnostics" aside={<span className="text-mute">{Object.keys(answers).length} of {flow.steps.length}</span>}>
+      {(() => {
+        const names = choices.map(productName);
+        const choose = v => { setPick(names.indexOf(v)); setAnswers({}); setRemedy(''); setChargeable(''); setReason(''); setVisit(''); };
+        return choices === CATALOGUE
+          ? <Field label="Which product?" hint="Knack has no installed products for this customer yet." className="max-w-md"><Select value={product ? productName(product) : ''} onChange={choose} options={names} /></Field>
+          : <Choice label="Which product?" options={names} value={product && productName(product)} onChange={choose} />;
+      })()}
+{flow && <Section title="Phone diagnostics" aside={<span className="text-mute">{Object.keys(answers).length} of {flow.steps.length}</span>}>
         {flow.sample && <p className="mb-2"><Badge tone="yellow">Sample steps</Badge></p>}
         <ol>{flow.steps.map((s, i) => <li key={i} className={cx("flex flex-wrap gap-3 items-center justify-between border-b border-line px-2 py-1 min-h-[44px]", i === next ? "bg-white border-l-4 border-l-red" : !answers[i] && "text-mute")}>
           <span className="flex-1 min-w-[220px]"><b className="mr-2">{i + 1}</b>{s[0]}{s[1] && <span className="block text-sm text-mute">{s[1]}</span>}</span>
@@ -357,7 +375,7 @@ function NewCall({ cases, onCancel, onSave, onHandover, onContext }) {
     </div>}
 
     {step === 4 && <div className="space-y-6">
-      <p className="font-bold">{cust.name} · {product.model}, {product.room} · {issue}</p>
+      <p className="font-bold">{cust.name} · {productName(product)} · {issue}</p>
       <Choice label="Is a service call required?" options={['Yes','No, fixed on the phone']} value={visit === 'yes' ? 'Yes' : visit === 'no' ? 'No, fixed on the phone' : ''} onChange={v => v === 'Yes' ? startJob() : setVisit('no')} />
       {visit === 'yes' && <>
         <Choice label="Is it chargeable?" options={['Yes','No']} value={chargeable} onChange={setChargeable} />
@@ -579,14 +597,14 @@ function Rail({ c }) {
 }
 
 /* Where every open call is right now. Each block opens that team's queue. */
-function Overview({ cases, go, openCall }) {
+function Overview({ cases, tabs, go, openCall }) {
   const open = cases.filter(c => c.stage !== 'closed');
   const oldest = open.reduce((m, c) => Math.max(m, daysBetween(c.raised, today())), 0);
   const stats = [['Open calls', open.length], ['Visits today', open.filter(c => c.stage === 'visit' && scDate(c) === today()).length], ['On hold for parts', open.filter(c => c.partsStatus === 'hold').length], ['Oldest open, days', oldest]];
   return <div>
     <h2 className="text-2xl font-bold tracking-tight mb-4">Today</h2>
     <dl className="grid grid-cols-4 gap-2 border-t-2 border-ink">{stats.map(([k, v]) => <div key={k} className="border-b border-ink py-2"><dd className="text-2xl font-bold leading-none">{v}</dd><dt className="text-xs">{k}</dt></div>)}</dl>
-    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 mt-3">{TEAMS.filter(t => !['register','lead'].includes(t[0])).map(([id, label]) => <button type="button" key={id} onClick={() => go(id)} className={cx('min-h-[72px] p-2 flex flex-col justify-between text-left hover:brightness-90', THEME[id].fill, THEME[id].on)}>
+    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 mt-3">{TEAMS.filter(t => !['register','lead'].includes(t[0])).map(([id, label]) => <button type="button" key={id} disabled={!tabs.includes(id)} onClick={() => go(id)} className={cx('min-h-[72px] p-2 flex flex-col justify-between text-left enabled:hover:brightness-90', THEME[id].fill, THEME[id].on)}>
       <span className="flex justify-between items-start"><span className="text-2xl font-bold leading-none">{queueFor(id, cases).length}</span><Shape team={id} size={18} className="bg-current" /></span>
       <span className="font-bold text-sm">{label}</span></button>)}</div>
     <h3 className="font-bold mt-4 mb-1">All open calls</h3>
@@ -671,7 +689,7 @@ const statusOf = c => c.stage === 'closed' ? 'Resolved' : c.raised === today() |
 const STATUSES = [['All','Every call'],['New','Today or unassigned'],['Open','In progress'],['RCA','Awaiting review'],['Resolved','Closed']];
 const teamName = id => TEAMS.find(t => t[0] === id)?.[1];
 
-function TeamLead({ cases, status, setStatus, team, setTeam, member, setMember, assign, query, setQuery, openCall, reset }) {
+function TeamLead({ members, live, cases, status, setStatus, team, setTeam, member, setMember, assign, query, setQuery, openCall, reset }) {
   const q = query.trim().toLowerCase();
   const inStatus = cases.filter(c => status === 'All' || statusOf(c) === status);
   const rows = inStatus.filter(c => (team === 'All' || handlerOf(c) === team) && (member === 'All' || (c.assignee || 'Unassigned') === member) && (!q || [c.id, c.name, c.custRef, c.postcode, c.model, c.issue, c.assignee].join(' ').toLowerCase().includes(q)))
@@ -687,7 +705,7 @@ function TeamLead({ cases, status, setStatus, team, setTeam, member, setMember, 
         {id !== 'All' && <Shape team={id} size={12} />}{id === 'All' ? 'All teams' : teamName(id)}<span>{id === 'All' ? inStatus.length : inStatus.filter(c => handlerOf(c) === id).length}</span></button>)}
       <select aria-label="Filter by team member" className={cx(fieldCls, 'min-h-[36px] text-sm w-auto ml-auto')} value={member} onChange={e => setMember(e.target.value)}>
         <option value="All">All members</option>
-        {['Unassigned', ...MEMBERS].map(m => <option key={m} value={m}>{m}{m === TEAM_LEAD ? ' (Team lead)' : ''}: {cases.filter(c => c.stage !== 'closed' && (c.assignee || 'Unassigned') === m).length} open</option>)}</select>
+        {['Unassigned', ...members].map(m => <option key={m} value={m}>{m}{m === TEAM_LEAD ? ' (Team lead)' : ''}: {cases.filter(c => c.stage !== 'closed' && (c.assignee || 'Unassigned') === m).length} open</option>)}</select>
       <input type="search" aria-label="Search all calls" placeholder="Search name, ref, postcode, product" className={cx(fieldCls, 'min-h-[36px] text-sm max-w-xs')} value={query} onChange={e => setQuery(e.target.value)} /></div>
     <div className="overflow-x-auto bg-white border-2 border-ink"><table className="w-full text-left text-sm"><thead><tr className="border-b-2 border-ink">{['Call','Customer','Product','Issue','Status','Assigned to','With team','Stage','Raised','Days'].map(h => <th key={h} className="px-2 py-1">{h}</th>)}</tr></thead>
       <tbody>{rows.map(c => { const h = handlerOf(c); return <tr key={c.id} className="border-b border-line">
@@ -696,11 +714,11 @@ function TeamLead({ cases, status, setStatus, team, setTeam, member, setMember, 
         <td className="px-2"><Badge tone={{ New: 'yellow', Open: 'plain', RCA: 'red', Resolved: 'blue' }[statusOf(c)]}>{statusOf(c)}</Badge></td>
         <td className="px-2">{c.stage === 'closed' ? c.assignee || <span className="text-mute">Unassigned</span> :
           <select aria-label={'Assign call ' + c.id} className={cx('min-h-[36px] border px-1', c.assignee ? 'bg-white border-line' : 'bg-yellow border-ink font-bold')} value={c.assignee || ''} onChange={e => assign(c.id, e.target.value)}>
-            <option value="">Unassigned</option>{MEMBERS.map(m => <option key={m}>{m}</option>)}</select>}</td>
+            <option value="">Unassigned</option>{members.map(m => <option key={m}>{m}</option>)}</select>}</td>
         <td className="px-2 whitespace-nowrap">{h ? <span className="flex items-center gap-2 font-bold"><Shape team={h} size={12} />{teamName(h)}</span> : <span className="text-mute">None</span>}</td>
         <td className="px-2">{note(c)}</td><td className="px-2">{fmt(c.raised)}</td><td className="px-2">{daysBetween(c.raised, c.closed || today())}</td></tr>; })}</tbody></table>
       {!rows.length && <p className="p-3 text-sm">No calls match these filters.</p>}</div>
-    <Button variant="ghost" size="sm" className="px-0" onClick={reset}>Reset sample data</Button>
+    {!live && <Button variant="ghost" size="sm" className="px-0" onClick={reset}>Reset sample data</Button>}
   </main>;
 }
 
@@ -774,7 +792,7 @@ async function knackFetch(path, options = {}, retried = false) {
   const res = await fetch(KNACK.api + path, { ...options, headers: { 'X-Knack-Application-Id': KNACK.appId, Authorization: `Bearer ${await accessToken(retried)}`, ...(options.body ? { 'Content-Type': 'application/json' } : {}) } });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && !retried && data.errorCode !== 'invalid_token') return knackFetch(path, options, true);
-  if (!res.ok) throw new Error(`Knack error ${res.status}: ${data.errorCode || data.message || res.statusText}`);
+  if (!res.ok) throw new Error(`Knack error ${res.status}: ${data.errors?.map(e => e.message).join(' ') || data.errorCode || data.message || res.statusText}`);
   return data;
 }
 
@@ -797,49 +815,112 @@ function signOut() {
   fetch(`${KNACK.api}/v1/oauth/revoke`, { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ token: t.accessToken, client_id: KNACK.clientId }) }).catch(() => {}).finally(done);
 }
 
-function Account() {
-  const [name, setName] = useState(''), [error, setError] = useState('');
-  useEffect(() => {
-    if (!canSignIn()) return;
-    knackFetch(`/v1/live-app/${KNACK.appId}/session`).then(d => setName(d.session.user.name.fullName))
-      .catch(e => setError(e.message));
-  }, []);
-  if (!canSignIn()) return <span className="ml-auto text-xs text-mute">Sample data</span>;
-  return <div className="ml-auto flex items-center gap-2 text-sm">
-    {error && <span role="alert" className="text-red font-bold">{error}</span>}
-    {name ? <><b>{name}</b><Button variant="ghost" size="sm" onClick={signOut}>Sign out</Button></> : <Button variant="outline" size="sm" onClick={signIn}>Sign in</Button>}
-  </div>;
+// Which tabs each Knack role sees. Someone with both roles sees both sets.
+const ROLE_TABS = { profile_30: ['tech', 'lead', 'register'], profile_29: ['tech', 'register'] }; // Tech Admin, Tech Team Member
+const tabsFor = user => user ? TEAMS.map(t => t[0]).filter(id => user.profileKeys.some(k => ROLE_TABS[k]?.includes(id))) : TEAMS.map(t => t[0]);
+
+function Account({ user }) {
+  if (!user) return <span className="ml-auto text-xs text-mute">Sample data</span>;
+  return <div className="ml-auto flex items-center gap-2 text-sm"><b>{user.name}</b><Button variant="ghost" size="sm" onClick={signOut}>Sign out</Button></div>;
 }
 
-// On the web address nothing is shown until the person has signed in.
-function Gate({ children }) {
+// On the web address nothing is shown until the person has signed in and their roles are known.
+function Gate() {
   const [state, setState] = useState(canSignIn() ? 'checking' : 'in');
+  const [user, setUser] = useState(null);
   const [error, setError] = useState('');
   useEffect(() => {
     if (!canSignIn()) return;
-    finishSignIn().then(() => {
-      if (readTokens()) return setState('in');
-      if (sessionStorage.getItem('knack.signedOut')) return setState('out');
-      return signIn();
+    finishSignIn().then(async () => {
+      if (!readTokens()) return sessionStorage.getItem('knack.signedOut') ? setState('out') : signIn();
+      const { session } = await knackFetch(`/v1/live-app/${KNACK.appId}/session`);
+      setUser({ name: session.user.name.fullName, profileKeys: session.user.profileKeys || [] });
+      setState('in');
     }).catch(e => { setError(e.message); setState('out'); });
   }, []);
-  if (state === 'in') return children;
+  if (state === 'in' && tabsFor(user).length) return <App user={user} />;
   return <main className="min-h-screen flex items-center justify-center p-4">
     <div className="w-full max-w-sm border-2 border-ink bg-white p-6 space-y-4">
       <h1 className="text-2xl font-bold tracking-tight">Service Calls</h1>
-      {state === 'checking' ? <p>Opening sign in.</p> : <>
+      {state === 'checking' ? <p>Opening sign in.</p> : state === 'in' ? <>
+        <p role="alert">{user.name}, your account has no Service Calls role. Ask your team lead to add Tech Admin or Tech Team Member.</p>
+        <Button variant="outline" size="lg" className="w-full" onClick={signOut}>Sign out</Button></> : <>
         {error && <p role="alert" className="text-red font-bold">{error}</p>}
         <Button variant="accent" size="lg" className="w-full" onClick={signIn}>Sign in</Button></>}
     </div>
   </main>;
 }
 
+/* ---------- Knack data: customers, service calls, team ---------- */
+// Keys from MeridianCRM. Visits, call history and parts records are not connected yet.
+const CALLS = '/v1/objects/object_16/records', LEADS = '/v1/objects/object_5/records', TEAM = '/v1/objects/object_29/records';
+const isoOf = raw => raw?.iso_timestamp?.slice(0, 10);
+const linked = raw => raw?.[0]?.id;
+const rules = (match, list) => encodeURIComponent(JSON.stringify({ match, rules: list }));
+
+const toCustomer = r => ({
+  id: r.id, custRef: r.field_17_raw || '', catalogue: true, products: [], past: [],
+  name: [r.field_55_raw, r.field_56_raw, r.field_58_raw].filter(Boolean).join(' ') || r.field_17_raw || 'Unnamed customer',
+  line1: r.field_59_raw || '', town: r.field_62_raw || '', postcode: r.field_64_raw || r.field_18_raw || '',
+  phone: r.field_21_raw || r.field_22_raw || '', status: r.field_422_raw || 'Not set', heatcare: r.field_423_raw === true,
+});
+
+async function findCustomers(postcode) {
+  const flat = squash(postcode), spaced = `${flat.slice(0, -3)} ${flat.slice(-3)}`;
+  const list = ['field_64', 'field_18'].flatMap(field => [spaced, flat].map(value => ({ field, operator: 'is', value })));
+  const data = await knackFetch(`${LEADS}?rows_per_page=50&filters=${rules('or', list)}`);
+  return data.records.map(toCustomer);
+}
+
+function toCase(r, cust = {}, members) {
+  const text = r.field_255_raw || '';
+  const partLine = text.match(/\n\nParts: (.*)$/);
+  const items = partLine ? partLine[1].split('; ').map(x => x.match(/^(.*) x(\d+)$/)).filter(Boolean) : [];
+  const [fault, steps] = text.replace(/\n\nParts: .*$/, '').split('\n\nPhone diagnosis:\n');
+  const stage = STAGES.find(x => x.label === r.field_253_raw)?.id || 'triage';
+  const model = r.field_459_raw || '';
+  return {
+    rec: r.id, id: Number(r.field_250_raw), custRef: cust.custRef || '', name: cust.name || r.field_401_raw?.[0]?.identifier || 'Customer',
+    address: [cust.line1, cust.town].filter(Boolean).join(', '), postcode: cust.postcode || '', phone: cust.phone || '',
+    product: Object.keys(PRODUCTS).find(k => PRODUCTS[k].models.includes(model)), model: model || 'No product', handover: stage === 'care' && !model,
+    issue: r.field_254_raw || 'Passed from Tech Support', fault, diagnosis: steps ? steps.split('\n') : [], needed: r.field_257_raw || '',
+    remedy: r.field_426_raw === true ? 'Resolved on the phone' : r.field_256_raw || '', chargeable: r.field_258_raw || 'Not chargeable',
+    parts: items.map(x => x[1]), qty: Object.fromEntries(items.map(x => [x[1], Number(x[2])])),
+    partsStatus: { 'To check': 'check', Allocated: 'allocated', 'On hold': 'hold' }[r.field_259_raw] || 'none',
+    stage, raised: isoOf(r.field_251_raw) || isoOf(r.field_268_raw) || today(), closed: stage === 'closed' ? isoOf(r.field_266_raw) || isoOf(r.field_269_raw) || today() : undefined,
+    assignee: members.find(m => m.id === linked(r.field_458_raw))?.name, calls: [], visits: [], proposed: [], history: [],
+  };
+}
+
+async function loadLive() {
+  const [team, calls] = await Promise.all([knackFetch(`${TEAM}?rows_per_page=100`), knackFetch(`${CALLS}?rows_per_page=1000`)]);
+  const members = team.records.map(r => ({ id: r.id, name: [r.field_436_raw?.first, r.field_436_raw?.last].filter(Boolean).join(' ') })).filter(m => m.name);
+  const ids = [...new Set(calls.records.map(r => linked(r.field_401_raw)).filter(Boolean))];
+  const customers = Object.fromEntries(await Promise.all(ids.map(id => knackFetch(`${LEADS}/${id}`).then(r => [id, toCustomer(r)]))));
+  return { members, cases: calls.records.map(r => toCase(r, customers[linked(r.field_401_raw)], members)) };
+}
+
+// Blank values are left out so Knack keeps its own empty state.
+const saveCall = (values, rec) => knackFetch(rec ? `${CALLS}/${rec}` : CALLS, { method: rec ? 'PUT' : 'POST', body: JSON.stringify(Object.fromEntries(Object.entries(values).filter(([, v]) => v !== '' && v !== undefined))) });
+
+const newCallValues = (f, diagnosis, resolved) => ({
+  field_401: [f.customerId], field_252: 'Tech Support', field_253: resolved ? 'Closed' : 'Waiting for dates', field_254: f.issue, field_459: f.model,
+  field_255: [f.fault, diagnosis.length ? `Phone diagnosis:\n${diagnosis.join('\n')}` : '', f.parts.length ? `Parts: ${f.parts.map(n => `${n} x${f.qty[n] || 1}`).join('; ')}` : ''].filter(Boolean).join('\n\n'),
+  field_256: resolved ? '' : f.remedy, field_257: f.needed, field_258: f.chargeable, field_259: resolved || !f.parts.length ? 'Not needed' : 'To check', field_426: resolved,
+});
+
 /* ---------- App ---------- */
 const queueFor = (team, cases) => cases.filter(c => team === 'warehouse' ? !partsReady(c) && !['triage','rca','care','closed'].includes(c.stage) : team === 'installs' ? (c.stage === 'dates' && !partsBlocked(c)) || needsSecondVisit(c) : stageOf(c).team === team).sort((a, b) => a.raised.localeCompare(b.raised) || a.id - b.id);
 
-function App() {
-  const [db, setDb] = useState(load);
-  const [team, setTeam] = useState('tech');
+function App({ user }) {
+  const tabs = tabsFor(user);
+  const live = !!user;
+  const [db, setDb] = useState(live ? { cases: [] } : load);
+  const [team_, setTeam_] = useState([]);
+  const members = live ? team_.map(m => m.name) : MEMBERS;
+  const [loading, setLoading] = useState(live), [loadError, setLoadError] = useState('');
+  const saving = React.useRef(false);
+  const [team, setTeam] = useState(tabs[0]);
   const [sel, setSel] = useState(null);
   const [creating, setCreating] = useState(false);
   const [callNo, setCallNo] = useState(0);
@@ -851,25 +932,47 @@ function App() {
   const [notice, setNotice] = useState('');
   const [query, setQuery] = useState('');
   const [storageError, setStorageError] = useState(false);
-  useEffect(() => { try { localStorage.setItem(KEY, JSON.stringify(db)); setStorageError(false); } catch { setStorageError(true); } }, [db]);
+  const refresh = () => loadLive().then(d => { setTeam_(d.members); setDb({ cases: d.cases }); setLoadError(''); })
+    .catch(e => setLoadError(e.message)).finally(() => setLoading(false));
+  useEffect(() => { if (live) refresh(); }, []);
+  // One save at a time, so a double tap cannot create two calls.
+  const send = async work => {
+    if (saving.current) return;
+    saving.current = true; setNotice('Saving to Knack.');
+    try { await work(); } catch (e) { setNotice(`Not saved. ${e.message}`); }
+    saving.current = false;
+  };
+  useEffect(() => { if (!live) try { localStorage.setItem(KEY, JSON.stringify(db)); setStorageError(false); } catch { setStorageError(true); } }, [db]);
 
   const queue = queueFor(team, db.cases);
   const q = query.trim().toLowerCase();
   const list = q ? db.cases.filter(c => [c.id, c.name, c.custRef, c.postcode].join(' ').toLowerCase().includes(q)) : queue;
   const current = db.cases.find(c => c.id === sel);
   const patch = (id, changes, text) => setDb(d => ({ ...d, cases: d.cases.map(c => c.id === id ? { ...c, ...changes, history: text ? [...c.history, { date: today(), text }] : c.history } : c) }));
-  const assign = (id, name) => patch(id, { assignee: name || undefined }, name ? `Assigned to ${name} by ${TEAM_LEAD}` : 'Unassigned');
+  const assign = (id, name) => live ? send(async () => {
+    const who = team_.find(m => m.name === name);
+    await saveCall({ field_458: who ? [who.id] : [] }, db.cases.find(c => c.id === id).rec);
+    await refresh(); setNotice(`#${id}: ${name ? 'assigned to ' + name : 'unassigned'}.`);
+  }) : patch(id, { assignee: name || undefined }, name ? `Assigned to ${name} by ${user?.name || TEAM_LEAD}` : 'Unassigned');
   const open = id => { setSel(id); setCreating(false); scrollTo(0, 0); };
   const act = (changes, text) => { patch(current.id, changes, text); setNotice(`#${current.id}: ${text}.`); };
   const switchTeam = t => { setTeam(t); setSel(null); setCreating(false); setNotice(''); setQuery(''); };
 
+  const saveNew = (values, what) => send(async () => {
+    const made = await saveCall(values);
+    await refresh();
+    const id = Number(made.field_250_raw ?? made.record?.field_250_raw);
+    setCreating(false); setSel(id || null); setNotice(`#${id}: ${what}.`); scrollTo(0, 0);
+  });
   const create = (f, diagnosis, resolved) => {
+    if (live) return saveNew(newCallValues(f, diagnosis, resolved), resolved ? 'resolved on the phone' : 'saved and sent for dates');
     const id = db.next, text = resolved ? 'Resolved on the phone. No visit needed' : f.parts.length ? 'Job sheet sent. Waiting for Warehouse to confirm stock' : 'Date and installer requested from Installations';
     const c = { ...base(f), id, raised: today(), diagnosis, stage: resolved ? 'closed' : 'dates', closed: resolved ? today() : undefined, partsStatus: resolved || !f.parts.length ? 'none' : 'check', history: [{ date: today(), text }] };
     setDb(d => ({ next: d.next + 1, cases: [...d.cases, c] }));
     open(id); setNotice(`#${id}: ${text}.`);
   };
   const handover = (cust, reason) => {
+    if (live) return saveNew({ field_401: [cust.id], field_252: 'Tech Support', field_253: 'With Customer Care', field_255: reason }, 'passed to Customer Care');
     const id = db.next;
     const c = { id, handover: true, custRef: cust.custRef, name: cust.name, address: `${cust.line1}, ${cust.town}`, postcode: cust.postcode, phone: cust.phone,
       model: `Account ${cust.status.toLowerCase()}`, issue: 'Passed from Tech Support', fault: reason, parts: [], qty: {}, calls: [], visits: [], proposed: [], partsStatus: 'none',
@@ -896,16 +999,18 @@ function App() {
       <header className="bg-paper border-b-4 border-ink">
         <div className="px-4 flex flex-wrap items-center gap-x-4">
           <h1 className="font-bold text-xl tracking-tight py-2">Service Calls</h1>
-          <nav className="flex flex-wrap" aria-label="Team">{TEAMS.map(([id, label]) => { const n = id === 'register' ? 0 : queueFor(id, db.cases).length; const on = team === id; return <button type="button" key={id} aria-current={on ? 'page' : undefined} onClick={() => switchTeam(id)} className={cx('flex items-center gap-2 min-h-[44px] px-3 text-sm font-bold', on ? cx(THEME[id].fill, THEME[id].on) : 'hover:bg-white')}><Shape team={id} size={12} className={on ? 'bg-current' : null} />{label}{n > 0 && <span>{n}</span>}</button>; })}</nav>
-          <Account />
+          <nav className="flex flex-wrap" aria-label="Team">{TEAMS.filter(t => tabs.includes(t[0])).map(([id, label]) => { const n = id === 'register' ? 0 : queueFor(id, db.cases).length; const on = team === id; return <button type="button" key={id} aria-current={on ? 'page' : undefined} onClick={() => switchTeam(id)} className={cx('flex items-center gap-2 min-h-[44px] px-3 text-sm font-bold', on ? cx(THEME[id].fill, THEME[id].on) : 'hover:bg-white')}><Shape team={id} size={12} className={on ? 'bg-current' : null} />{label}{n > 0 && <span>{n}</span>}</button>; })}</nav>
+          <Account user={user} />
         </div>
       </header>
       <div aria-live="polite">{notice && <p className="bg-blue text-white px-6 py-2 text-center">{notice}</p>}</div>
+      {live && loading && <p className="px-6 py-2">Loading from Knack.</p>}
+      {loadError && <p role="alert" className="bg-red text-white px-6 py-2">Could not load from Knack. {loadError} <button type="button" className="underline font-bold" onClick={refresh}>Try again</button></p>}
       {storageError && <p role="alert" className="bg-red text-white px-6 py-2">This device is out of storage. Changes will be lost if the page is closed.</p>}
       {team === 'register' ? <Register cases={db.cases} open={id => { setTeam('tech'); open(id); }} /> : team === 'lead' ? (current ?
         <main className="p-3"><Button variant="ghost" size="sm" className="px-0" onClick={() => setSel(null)}>Back to all calls</Button>
           <CaseView key={current.id + current.stage + team} c={current} team="lead" split cases={db.cases} openSheet={() => setSheet(true)} /></main> :
-        <TeamLead cases={db.cases} status={leadStatus} setStatus={setLeadStatus} team={leadTeam} setTeam={setLeadTeam} member={leadMember} setMember={setLeadMember} assign={assign} query={query} setQuery={setQuery} openCall={open} reset={reset} />) : (() => {
+        <TeamLead cases={db.cases} status={leadStatus} setStatus={setLeadStatus} team={leadTeam} setTeam={setLeadTeam} member={leadMember} setMember={setLeadMember} assign={assign} members={members} live={live} query={query} setQuery={setQuery} openCall={open} reset={reset} />) : (() => {
         const kb = team === 'tech';
         const detail = current || creating;
         return <div className={cx('p-3 grid gap-3 items-start', kb ? 'md:grid-cols-[240px_minmax(0,1fr)] xl:grid-cols-[260px_minmax(0,1fr)_360px]' : 'md:grid-cols-[260px_minmax(0,1fr)]')}>
@@ -924,13 +1029,13 @@ function App() {
               </span>
             </button></li>)}</ul>
             {!list.length && <p className="py-2 text-sm">{q ? 'No call matches that search.' : 'Nothing waiting for your team.'}</p>}
-            <Button variant="ghost" size="sm" className="mt-2 px-0" onClick={reset}>Reset sample data</Button>
+            {!live && <Button variant="ghost" size="sm" className="mt-2 px-0" onClick={reset}>Reset sample data</Button>}
           </aside>
           <main className={cx('min-w-0', !detail && 'hidden md:block')}>
             {detail && <Button variant="ghost" size="sm" className={"px-0 md:hidden"} onClick={() => { setSel(null); setCreating(false); setContext(null); }}>Back to list</Button>}
-            {creating ? <NewCall key={callNo} cases={db.cases} onContext={setContext} onCancel={() => { setCreating(false); setContext(null); }} onSave={create} onHandover={handover} /> :
-             current ? <CaseView key={current.id + current.stage + team} c={current} team={team} split={!kb} cases={db.cases} act={act} saveDraft={k => patch(current.id, { draft: k })} submit={submit} openSheet={() => setSheet(true)} /> :
-             <Overview cases={db.cases} go={switchTeam} openCall={open} />}
+            {creating ? <NewCall key={callNo} live={live} cases={db.cases} onContext={setContext} onCancel={() => { setCreating(false); setContext(null); }} onSave={create} onHandover={handover} /> :
+             current ? <CaseView key={current.id + current.stage + team} c={current} team={live ? 'lead' : team} split={!kb} cases={db.cases} act={act} saveDraft={k => patch(current.id, { draft: k })} submit={submit} openSheet={() => setSheet(true)} /> :
+             <Overview cases={db.cases} tabs={tabs} go={switchTeam} openCall={open} />}
           </main>
           {kb && <>
             <aside aria-label="Knowledge base" className={cx(faqOpen ? 'fixed inset-y-0 right-0 z-10 w-[min(380px,100%)] overflow-auto bg-paper p-2 border-l-4 border-ink' : 'hidden', 'xl:block xl:w-auto xl:border-0 xl:p-0 xl:sticky xl:top-2 xl:h-[calc(100vh-70px)]', 'overflow-auto')}>
@@ -945,7 +1050,7 @@ function App() {
     {sheet && current?.check && <Sheet c={current} onClose={() => setSheet(false)} />}
   </>;
 }
-ReactDOM.createRoot(document.getElementById('root')).render(<Gate><App /></Gate>);
+ReactDOM.createRoot(document.getElementById('root')).render(<Gate />);
 </script>
 </body>
 </html>
