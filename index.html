@@ -1,0 +1,926 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Service Calls | Fischer Future Heat</title>
+<script src="https://unpkg.com/react@18.3.1/umd/react.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/@babel/standalone@7.26.4/babel.min.js" crossorigin></script>
+<script src="https://cdn.tailwindcss.com/3.4.16"></script>
+<script>
+  // 60 paper, 30 ink, 10 accent. Blue and yellow are reserved for status.
+  tailwind.config = { theme: {
+    borderRadius: { none: '0', DEFAULT: '0', full: '9999px' },
+    fontFamily: { sans: ['"Helvetica Neue"', 'Helvetica', 'Inter', 'Arial', 'sans-serif'] },
+    extend: { colors: { paper: '#F3F1EC', ink: '#141414', mute: '#5F5C55', line: '#CFCBC1', red: '#D52B1E', blue: '#1D4E9E', yellow: '#F2B705' } }
+  } };
+</script>
+<style>
+  body { background: #F3F1EC; color: #141414; font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; }
+  :focus-visible { outline: 3px solid #1D4E9E; outline-offset: 2px; }
+  @media print {
+    body { background: #fff; }
+    #app-shell { display: none; }
+    #sheet { position: static !important; overflow: visible !important; background: #fff !important; padding: 0 !important; }
+    .no-print { display: none !important; }
+    * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  }
+</style>
+</head>
+<body class="font-sans text-[15px] leading-snug">
+<div id="root"><p style="padding:24px">Loading. An internet connection is needed to open this page.</p></div>
+
+<script type="text/babel" data-presets="react">
+const { useState, useEffect } = React;
+
+/* ---------- Lists. Sources: CRM Root Cause screen, products.csv, service call checklist. ---------- */
+const CAUSES = ['Customer','Rep issue','Installer issue','Out of warranty','Stock issue','Incomplete work from install','Installer issue Plumbing / Leak','Installer issue Electrical','Installer issue Finesse / Snags','Installer issue Electrical Cert','Not SC, should be Install','Not SC, should be Inspection','Not SC, removal of Fischer product','Under Warranty Full replacement','Under Warranty Internal product repair','Under warranty issue Plumbing / Electrics external to unit','Paperwork not yet returned'];
+const DEPTS = ['Tech Support','Credit control','Customer Care','Customer satisfaction','Electrical Manager','Head of Ops','Installs','Legal','Plumbing Manager','Sales'];
+const MANUFACTURERS = ['Aqualisa','Climer','Climastar','Elektrostore','ETE','Fischer ES','Fischer GMb','N/A','Premier','Sangamo','Sunamp','Timeguard','Trianco','Worldheat'];
+// Product to manufacturer is set once per product. These pairings are sample values to be confirmed.
+const PRODUCTS = {
+  'Heaters': { maker: 'Fischer GMb', models: ['Classic 600/47/60','Classic 900/65/40','Classic 1100/80/40','Classic 1300/80/60','Classic 1500/100/60','Classic 1800/130/40','SL 900/65/60','SL 1300/100/40','LUXE 750/50/50','1300/79/60 Tide'] },
+  'Aquafficient': { maker: 'Fischer ES', models: ['Aquafficient 3','Aquafficient 6','Aquafficient 9','Aquafficient 12','Aquafficient Eco+ 200','Aquafficient Eco+ 300'] },
+  'Aquasolar': { maker: 'Fischer ES', models: ['AquaSolar 3','AquaSolar 6','AquaSolar 9','AquaSolar 12'] },
+  'FLB boiler': { maker: 'ETE', models: ['FLB12','FLB15','FLB18 3-phase','FLB21 3-phase'] },
+  'WHB boiler': { maker: 'ETE', models: ['WHB8-e','WHB10','WHB13.5','WHB15','WHB18','WHB21'] },
+  'Fireplace': { maker: 'Fischer GMb', models: ['WK200','WK250','WK300'] },
+  'Stove': { maker: 'Fischer GMb', models: ['KO44','KO66','KO88'] },
+  'Timer': { maker: 'Timeguard', models: ['Immersion Timer','Immersion Timer WiFi'] },
+  'Other': { maker: 'N/A', models: ['Other'] },
+};
+const PARTS = ['PCB','Thermostat','Receiver','Heating element','Immersion element','Thermal cut-out','Temperature sensor','Relay','Contactor','Fused spur','Timer','Pump','Expansion vessel','Pressure relief valve','Diverter valve','Flow switch','Anode','Isolator switch'];
+// Part codes, vans and distances are sample values until the real lists are supplied.
+const partCode = n => PARTS.includes(n) ? 'P-' + String(PARTS.indexOf(n) + 1).padStart(3, '0') : 'No code';
+const partList = (names, qty = {}) => names.map(n => `${qty[n] || 1} × ${n} (${partCode(n)})`).join(', ');
+const ISSUES = ['No Heating','No Hot Water','Leak','Electrical Fault','Product Fault','Installation Issue','Customer Query','Other'];
+// The four chargeable reasons and the Charged? options are placeholders until the office list is supplied.
+const CHARGEABLE = ['Not chargeable','Out of warranty','Customer damage','Customer use or programming'];
+const CHARGED = ['No, 1st year warranty','No, 2nd year warranty','No, HeatCare','No, goodwill','Yes, out of warranty','Yes, customer damage','Yes, customer use','Yes, parts charged on visit'];
+const PAYERS = ['Fischer','Customer','Installer','Heating Advisor','Rep'];
+// Technical Support team. The lead assigns calls.
+const TEAM_LEAD = 'Team Lead';
+const MEMBERS = [TEAM_LEAD,'Technician 1','Technician 2','Technician 3','Technician 4','Technician 5','Technician 6'];
+const FITTERS = ['Fitter A','Fitter B','Fitter C','Fitter D'];
+const VANS = { 'Fitter A': ['Van 3', 4], 'Fitter B': ['Van 7', 9], 'Fitter C': ['Van 9', 15], 'Fitter D': ['Van 14', 22] };
+const OUTCOMES = ['Fully Operational','Temporarily Operational','Further Parts Required','Further Visit Required','Unable to Repair'];
+
+const HEATER_STEPS = [
+  ['Which thermostat is fitted on the unit?', 'Confirm the thermostat type with the customer.'],
+  ['Guide the reset for that thermostat. Is the heater producing heat?', ''],
+  ['Did a physical reset restore heat straight away?', ''],
+  ['Is there heat with the thermostat at maximum?', 'Manual or Comfort mode. Not Eco, Frost, Off or Timer.'],
+  ['Is there heat after re-pairing the receiver?', 'Check the receiver LED status.'],
+  ['Is the red light on the receiver lit?', ''],
+  ['Is there heat after resetting the consumer unit?', 'Reset the MCB or RCD if tripped.'],
+  ['How is the heater connected?', 'Plug or fused spur.'],
+  ['Has the fuse been checked or replaced?', '13A plug fuse or spur fuse, only if the customer is competent.'],
+  ['Does the same supply power another appliance?', ''],
+  ['Is the isolator switched on?', ''],
+  ['Is power now restored?', ''],
+];
+
+const STAGES = [
+  { id: 'triage', label: 'Triage', team: 'tech', step: 0 },
+  { id: 'dates', label: 'Waiting for dates', team: 'installs', step: 1 },
+  { id: 'confirm', label: 'Confirm with customer', team: 'tech', step: 1 },
+  { id: 'visit', label: 'Live', team: 'engineer', step: 3 },
+  { id: 'rca', label: 'Root cause review', team: 'tech', step: 4 },
+  { id: 'care', label: 'With Customer Care', team: 'care', step: 0 },
+  { id: 'closed', label: 'Closed', team: null, step: 5 },
+];
+const RAIL = ['Tech Support','Installations','Warehouse','Engineer','RCA','Closed'];
+const TEAMS = [['tech','Tech Support'],['installs','Installations'],['warehouse','Warehouse'],['engineer','Engineer'],['care','Customer Care'],['lead','Team Lead'],['register','RCA Register']];
+const stageOf = c => STAGES.find(s => s.id === c.stage);
+const partsReady = c => c.partsStatus === 'allocated' || c.partsStatus === 'none';
+// No date can be offered until the parts are in stock or have a delivery date.
+const partsBlocked = c => !partsReady(c) && !(c.partsStatus === 'hold' && c.partsDate);
+const needsSecondVisit = c => c.stage === 'visit' && c.needed === 'Both' && c.visits.length === 1;
+
+/* ---------- Dates and derived values ---------- */
+const iso = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+const today = () => iso(new Date());
+const addDays = n => { const d = new Date(); d.setDate(d.getDate() + n); return iso(d); };
+const fmt = s => s ? s.split('-').reverse().join('/') : '';
+const daysBetween = (a, b) => Math.round((new Date(b) - new Date(a)) / 86400000);
+function age(from, to) {
+  const a = new Date(from), b = new Date(to);
+  let m = (b.getFullYear() - a.getFullYear()) * 12 + b.getMonth() - a.getMonth();
+  if (b.getDate() < a.getDate()) m--;
+  const anchor = new Date(a); anchor.setMonth(a.getMonth() + m);
+  return { months: m, text: `${m} months, ${Math.max(0, Math.round((b - anchor) / 86400000))} days` };
+}
+const slotText = s => `${fmt(s.date)} ${s.window}, ${s.fitter}`;
+// England and Wales bank holidays, late 2026 and 2027.
+const HOLIDAYS = ['2026-12-25','2026-12-28','2027-01-01','2027-03-26','2027-03-29','2027-05-03','2027-05-31','2027-08-30','2027-12-27','2027-12-28'];
+// Next ten working days, never earlier than the date parts are due.
+function workingDays(from) {
+  const out = [];
+  for (let n = 1; out.length < 10 && n < 120; n++) { const d = addDays(n), day = new Date(d).getDay(); if (day !== 0 && day !== 6 && !HOLIDAYS.includes(d) && (!from || d >= from)) out.push(d); }
+  return out;
+}
+const scDate = c =>(c.visits || []).map(v => v.date).sort().pop() || '';
+const inWarranty = c => c.heatcare || age(c.installDate, scDate(c) || today()).months < 24;
+
+function suggest(c) {
+  const k = c.check, w = inWarranty(c), months = age(c.installDate, scDate(c)).months;
+  let cause = '';
+  if (k.rootCause === 'Installation') cause = k.faultCategory === 'Plumbing Issue' ? 'Installer issue Plumbing / Leak' : k.faultCategory === 'Electrical Supply' ? 'Installer issue Electrical' : 'Installer issue';
+  else if (k.rootCause === 'Customer Use') cause = 'Customer';
+  else if (k.rootCause !== 'Unknown') cause = !w ? 'Out of warranty' : k.rootCause === 'Product' ? 'Under Warranty Internal product repair' : 'Under warranty issue Plumbing / Electrics external to unit';
+  let charged;
+  if (k.chargedParts === 'Yes') charged = 'Yes, parts charged on visit';
+  else if (c.chargeable === 'Customer damage') charged = 'Yes, customer damage';
+  else if (c.chargeable === 'Customer use or programming') charged = 'Yes, customer use';
+  else if (c.chargeable === 'Out of warranty' || !w) charged = 'Yes, out of warranty';
+  else charged = c.heatcare && months >= 24 ? 'No, HeatCare' : months < 12 ? 'No, 1st year warranty' : 'No, 2nd year warranty';
+  return {
+    cause, charged,
+    component: k.partsUsed.length ? k.partsUsed.join(', ') : 'None',
+    person: k.rootCause === 'Installation' || k.responsibility === 'Installer' ? c.installer : 'Not applicable',
+    diagnosed: k.asDescribed === 'Yes' ? 'Yes' : 'No',
+    avoidable: k.avoidable, payer: k.responsibility, dept: c.raisedBy, manufacturer: c.manufacturer,
+    chargeback: '', repeatReason: '', comment: '',
+  };
+}
+const autoFields = c => [
+  ['S/C date', fmt(scDate(c))], ['Ticket raised', fmt(c.raised)], ['Days between', daysBetween(c.raised, scDate(c))],
+  ['Install date', fmt(c.installDate)], ['Product age', age(c.installDate, scDate(c)).text], ['CustRef', c.custRef],
+  ['Customer', c.name], ['Postcode', c.postcode], ['Type', 'Service Call'],
+  ['Result', c.check.outcome === 'Fully Operational' ? 'Completed' : c.check.outcome === 'Unable to Repair' ? 'Incomplete' : 'Complete-Rebook'],
+  ['Product', c.product], ['Model', c.model], ['In warranty', inWarranty(c) ? 'Yes' : 'No'],
+  ['Attended', [...new Set(c.visits.map(v => v.fitter))].join(', ')],
+];
+
+/* ---------- Sample data (fictional customers) ---------- */
+const base = (o) => ({ parts: [], qty: {}, calls: [], visits: [], proposed: [], partsStatus: 'check', history: [], heatcare: false, raisedBy: 'Tech Support', installer: 'Northfield Installs Ltd', chargeable: 'Not chargeable', ...o, manufacturer: PRODUCTS[o.product].maker });
+const sampleCheck = { workType: 'Electrical', reason: 'No Heating', faultFound: 'Yes', faultCategory: 'Product Fault', faultText: 'Receiver not switching. Replaced receiver and re-paired.', work: ['Parts Replaced'], partsUsed: ['Receiver'], chargedParts: 'No', outcome: 'Fully Operational', rootCause: 'Product', responsibility: 'Fischer', avoidable: 'No', asDescribed: 'Yes', comments: 'Heat confirmed in all rooms.', photos: {} };
+const seed = () => ({ next: 10247, cases: [
+  base({ id: 10241, custRef: '24-10411H', name: 'Mrs P. Holloway', address: '14 Larch Close, Hawick', postcode: 'TD9 7XX', phone: '01632 960114', installDate: '2024-03-12', product: 'Heaters', model: 'Classic 1100/80/40', issue: 'No Heating', needed: 'Electrical', fault: 'Heater in lounge cold. Reset and fuse checks did not restore power.', parts: ['Receiver'], raised: addDays(-6), stage: 'dates' }),
+  base({ id: 10242, assignee: 'Technician 1', custRef: '25-20877U', name: 'Mr D. Okafor', address: '3 Mill Row, Kettering', postcode: 'NN16 0XX', phone: '01632 960227', installDate: '2025-06-02', product: 'Aquafficient', model: 'Aquafficient 6', issue: 'No Hot Water', needed: 'Both', fault: 'No hot water since Sunday. Timer display blank.', parts: ['PCB'], partsStatus: 'allocated', raised: addDays(-5), stage: 'confirm', proposed: [{ date: workingDays()[1], window: 'AM', fitter: 'Fitter B' }, { date: workingDays()[3], window: 'PM', fitter: 'Fitter A' }] }),
+  base({ id: 10243, assignee: 'Technician 4', custRef: '23-86102U', name: 'Dr S. Ahmed', address: '27 Beech Avenue, Market Harborough', postcode: 'LE16 9XX', phone: '01632 960338', installDate: '2023-04-20', product: 'WHB boiler', model: 'WHB15', issue: 'Leak', needed: 'Plumbing', fault: 'Water under boiler. Pressure dropping daily.', parts: ['Pressure relief valve'], partsStatus: 'allocated', raised: addDays(-9), stage: 'confirm', proposed: [{ date: workingDays()[0], window: 'AM', fitter: 'Fitter C' }], chargeable: 'Out of warranty' }),
+  base({ id: 10244, assignee: 'Technician 5', custRef: '25-31950H', name: 'Mr and Mrs Byrne', address: '8 Orchard Lane, Corby', postcode: 'NN17 1XX', phone: '01632 960449', installDate: '2025-01-15', product: 'Heaters', model: 'SL 1300/100/40', issue: 'No Heating', needed: 'Electrical', fault: 'Two heaters not responding to thermostat.', parts: ['Thermostat'], partsStatus: 'allocated', raised: addDays(-8), stage: 'visit', access: 'Key safe by the side door. Call on arrival.', visits: [{ date: today(), fitter: 'Fitter A' }] }),
+  base({ id: 10245, assignee: 'Technician 6', custRef: '24-55218H', name: 'Ms L. Grant', address: '41 High Street, Uppingham', postcode: 'LE15 9XX', phone: '01632 960550', installDate: '2024-11-08', product: 'Heaters', model: 'Classic 900/65/40', issue: 'No Heating', needed: 'Electrical', fault: 'Bedroom heater cold.', parts: ['Receiver'], partsStatus: 'allocated', raised: addDays(-11), stage: 'rca', visits: [{ date: addDays(-1), fitter: 'Fitter B' }], check: sampleCheck }),
+  base({ id: 10239, assignee: 'Technician 2', custRef: '23-86102U', name: 'Dr S. Ahmed', address: '27 Beech Avenue, Market Harborough', postcode: 'LE16 9XX', phone: '01632 960338', installDate: '2023-04-20', product: 'WHB boiler', model: 'WHB15', issue: 'No Hot Water', fault: 'Programmer reset on the phone. Hot water restored.', partsStatus: 'none', raised: addDays(-14), closed: addDays(-14), stage: 'closed', remedy: 'Resolved on the phone' }),
+  base({ id: 10240, assignee: 'Technician 3', custRef: '25-31950H', name: 'Mr and Mrs Byrne', address: '8 Orchard Lane, Corby', postcode: 'NN17 1XX', phone: '01632 960449', installDate: '2025-01-15', product: 'Heaters', model: 'SL 1300/100/40', issue: 'No Heating', fault: 'Thermostat left in Frost mode. Heat restored.', partsStatus: 'none', raised: addDays(-3), closed: addDays(-3), stage: 'closed', remedy: 'Resolved on the phone' }),
+  base({ id: 10246, custRef: '25-20877U', name: 'Mr D. Okafor', address: '3 Mill Row, Kettering', postcode: 'NN16 0XX', phone: '01632 960227', installDate: '2025-06-02', product: 'Aquafficient', model: 'Aquafficient 6', issue: 'Leak', needed: 'Plumbing', fault: 'Drip from the unit connection.', partsStatus: 'none', raised: addDays(0), stage: 'dates' }),
+]});
+
+const KEY = 'ffh-service-calls-v3';
+const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) || seed(); } catch { return seed(); } };
+
+/* ---------- ShadCN-style primitives ---------- */
+const cx = (...a) => a.filter(Boolean).join(' ');
+function Button({ variant = 'primary', size = 'md', className, ...p }) {
+  const v = { primary: 'bg-ink text-paper border-ink hover:bg-black', accent: 'bg-red text-white border-red hover:brightness-90', outline: 'bg-transparent text-ink border-ink hover:bg-ink hover:text-paper', ghost: 'border-transparent text-mute underline underline-offset-4 hover:text-ink' }[variant];
+  const s = { sm: 'min-h-[36px] px-3 text-sm', md: 'min-h-[44px] px-5', lg: 'min-h-[52px] px-7 text-base' }[size];
+  return <button type="button" className={cx('inline-flex items-center justify-center border-2 font-bold transition disabled:opacity-35 disabled:pointer-events-none', v, s, className)} {...p} />;
+}
+const fieldCls = 'w-full min-h-[44px] bg-white border border-ink px-3 text-base';
+const Field = ({ label, hint, children, className }) => <label className={cx('block', className)}><span className="block text-sm font-bold mb-1">{label}</span>{children}{hint && <span className="block text-sm text-mute mt-1">{hint}</span>}</label>;
+const Input = ({ value, onChange, ...p }) => <input className={fieldCls} value={value ?? ''} onChange={e => onChange(e.target.value)} {...p} />;
+const Textarea = ({ value, onChange }) => <textarea className={cx(fieldCls, 'py-2 min-h-[88px]')} value={value ?? ''} onChange={e => onChange(e.target.value)} />;
+const Select = ({ value, onChange, options, placeholder = 'Select' }) => <select className={fieldCls} value={value ?? ''} onChange={e => onChange(e.target.value)}><option value="" disabled>{placeholder}</option>{options.map(o => <option key={o}>{o}</option>)}</select>;
+function Choice({ label, options, value, onChange, multi }) {
+  const on = o => multi ? (value || []).includes(o) : value === o;
+  const pick = o => onChange(multi ? (on(o) ? value.filter(x => x !== o) : [...(value || []), o]) : o);
+  return <fieldset><legend className="text-sm font-bold mb-2">{label}</legend><div className="flex flex-wrap gap-2">{options.map(o =>
+    <button type="button" key={o} aria-pressed={on(o)} onClick={() => pick(o)} className={cx('min-h-[44px] px-4 border', on(o) ? 'bg-ink text-paper border-ink font-bold' : 'bg-white border-line hover:border-ink')}>{o}</button>)}</div></fieldset>;
+}
+const Badge = ({ tone = 'plain', children }) => <span className={cx('inline-block px-2 py-0.5 text-xs font-bold whitespace-nowrap', { plain: 'border border-ink', red: 'bg-red text-white', yellow: 'bg-yellow text-ink', blue: 'bg-blue text-white' }[tone])}>{children}</span>;
+/* Each team has one shape and one colour, used wherever that team appears. */
+const THEME = {
+  tech: { shape: 'circle', fill: 'bg-red', on: 'text-white' },
+  installs: { shape: 'square', fill: 'bg-blue', on: 'text-white' },
+  warehouse: { shape: 'triangle', fill: 'bg-yellow', on: 'text-ink' },
+  engineer: { shape: 'half', fill: 'bg-ink', on: 'text-paper' },
+  care: { shape: 'diamond', fill: 'bg-mute', on: 'text-white' },
+  lead: { shape: 'hexagon', fill: 'bg-ink', on: 'text-paper' },
+  register: { shape: 'quarter', fill: 'bg-paper border-2 border-ink', on: 'text-ink' },
+};
+const SHAPES = {
+  diamond: { clipPath: 'polygon(50% 0, 100% 50%, 50% 100%, 0 50%)' },
+  hexagon: { clipPath: 'polygon(25% 0, 75% 0, 100% 50%, 75% 100%, 25% 100%, 0 50%)' },
+  circle: { borderRadius: '50%' }, square: {}, triangle: { clipPath: 'polygon(50% 0, 100% 100%, 0 100%)' },
+  half: { borderRadius: '999px 999px 0 0', height: '50%' }, quarter: { borderTopRightRadius: '100%' },
+};
+const Shape = ({ team, size = 16, className }) => <span aria-hidden="true" className={cx('inline-block shrink-0', className || THEME[team].fill)} style={{ width: size, height: size, ...SHAPES[THEME[team].shape], ...(THEME[team].shape === 'half' ? { height: size / 2 } : {}) }} />;
+const Section = ({ title, team, aside, children }) => <section className="border-t-2 border-ink pt-2 mt-4"><div className="flex items-center justify-between gap-4 mb-4"><h3 className="flex items-center gap-2 text-base font-bold">{team && <Shape team={team} size={14} />}{title}</h3>{aside}</div>{children}</section>;
+const Facts = ({ rows, cols = 'sm:grid-cols-3' }) => <dl className={cx('grid grid-cols-2 gap-x-6 gap-y-3', cols)}>{rows.map(([k, v]) => <div key={k} className="border-t border-line pt-1"><dt className="text-xs text-mute">{k}</dt><dd className="break-words">{v === '' || v == null ? 'Not set' : v}</dd></div>)}</dl>;
+const Missing = ({ list }) => list.length ? <p className="text-sm text-mute">Still needed: {list.join(', ')}.</p> : null;
+
+function PartsPicker({ value, onChange, qty = {}, onQty }) {
+  const [custom, setCustom] = useState('');
+  const options = [...new Set([...PARTS, ...value])];
+  const add = () => { const p = custom.trim(); if (p && !value.includes(p)) onChange([...value, p]); setCustom(''); };
+  return <div><Choice label="Parts" multi options={options} value={value} onChange={onChange} />
+    {value.length > 0 && <ul className="mt-3 max-w-md border-t-2 border-ink">{value.map(n => <li key={n} className="flex items-center gap-3 py-1 border-b border-line"><span className="text-sm text-mute w-16">{partCode(n)}</span><span className="flex-1">{n}</span><label className="flex items-center gap-2 text-sm">Qty<input type="number" min="1" aria-label={'Quantity of ' + n} className="w-20 min-h-[44px] bg-white border border-ink px-2 text-base" value={qty[n] ?? 1} onChange={e => onQty({ ...qty, [n]: e.target.value })} onBlur={e => onQty({ ...qty, [n]: Math.max(1, Math.round(+e.target.value) || 1) })} /></label></li>)}</ul>}
+    <div className="flex gap-2 mt-2 max-w-sm"><input aria-label="Add a part not listed" placeholder="Part not listed" className={fieldCls} value={custom} onChange={e => setCustom(e.target.value)} onKeyDown={e => e.key === 'Enter' && add()} /><Button variant="outline" onClick={add}>Add</Button></div></div>;
+}
+
+/* ---------- Customer records (fictional) ---------- */
+const item = (product, model, room, orderRef, orderDate, installDate, fitter) => ({ product, model, room, orderRef, orderDate, installDate, fitter });
+const CUSTOMERS = [
+  { custRef: '24-10411H', name: 'Mrs P. Holloway', line1: '14 Larch Close', town: 'Hawick', postcode: 'TD9 7XX', phone: '01632 960114', status: 'Active',
+    products: [item('Heaters','Classic 1100/80/40','Lounge','O-4471','2024-02-02','2024-03-12','Fitter D'), item('Heaters','Classic 900/65/40','Bedroom','O-4471','2024-02-02','2024-03-12','Fitter D')],
+    past: [{ date: '2025-11-18', issue: 'No Heating', notes: 'Thermostat re-paired. Heat restored.', fitter: 'Fitter D' }] },
+  { custRef: '25-11872H', name: 'Mr G. Holloway', line1: '16 Larch Close', town: 'Hawick', postcode: 'TD9 7XX', phone: '01632 960115', status: 'Cancelled', products: [item('Heaters','Classic 600/47/60','Study','O-6588','2025-08-04','2025-09-10','Fitter D')], past: [] },
+  { custRef: '25-20877U', name: 'Mr D. Okafor', line1: '3 Mill Row', town: 'Kettering', postcode: 'NN16 0XX', phone: '01632 960227', status: 'Active',
+    products: [item('Aquafficient','Aquafficient 6','Airing cupboard','O-6120','2025-04-28','2025-06-02','Fitter B')], past: [] },
+  { custRef: '23-86102U', name: 'Dr S. Ahmed', line1: '27 Beech Avenue', town: 'Market Harborough', postcode: 'LE16 9XX', phone: '01632 960338', status: 'Active',
+    products: [item('WHB boiler','WHB15','Utility room','O-2204','2023-03-10','2023-04-20','Fitter C')],
+    past: [{ date: '2024-05-08', issue: 'No Hot Water', notes: 'Diverter valve replaced.', fitter: 'Fitter C' }, { date: '2025-04-09', issue: 'Leak', notes: 'Union tightened. No parts.', fitter: 'Fitter A' }] },
+  { custRef: '25-31950H', name: 'Mr and Mrs Byrne', line1: '8 Orchard Lane', town: 'Corby', postcode: 'NN17 1XX', phone: '01632 960449', status: 'Active',
+    products: [item('Heaters','SL 1300/100/40','Kitchen','O-5802','2024-12-09','2025-01-15','Fitter A')], past: [] },
+  { custRef: '24-55218H', name: 'Ms L. Grant', line1: '41 High Street', town: 'Uppingham', postcode: 'LE15 9XX', phone: '01632 960550', status: 'Active',
+    products: [item('Heaters','Classic 900/65/40','Bedroom','O-4990','2024-10-01','2024-11-08','Fitter B')], past: [] },
+  { custRef: '22-70455H', name: 'Mr T. Rowe', line1: '5 Station Road', town: 'Oakham', postcode: 'LE15 6XX', phone: '01632 960661', status: 'Frozen',
+    products: [item('Heaters','Classic 1300/80/60','Hall','O-1107','2022-08-15','2022-09-21','Fitter D')], past: [] },
+];
+const inCover = (cust, p) => cust.heatcare || age(p.installDate, today()).months < 24;
+// Out of Warranty applies to an active account with nothing left in cover.
+const accountStatus = cust => cust.status === 'Active' && cust.products.length && !cust.products.some(p => inCover(cust, p)) ? 'Out of Warranty' : cust.status;
+// Frozen and Cancelled accounts are not diagnosed or booked. They go to Customer Care.
+const isBarred = cust => !!cust && ['Frozen','Cancelled'].includes(cust.status);
+const STATUS_TONE ={ Active: 'blue', Frozen: 'yellow', Cancelled: 'red', 'Out of Warranty': 'yellow' };
+
+// The heater flow comes from the troubleshooting document. The other two are sample steps until your flows are supplied.
+const HOT_WATER_STEPS = [['Is there power at the unit?', 'Check the display, isolator and fused spur.'], ['Is there hot water after resetting the timer?', ''], ['Is there hot water after using boost?', ''], ['Is there any leak or dripping from the unit?', '']];
+const BOILER_STEPS = [['Is there power at the boiler?', 'Check the isolator and consumer unit.'], ['Is the system pressure in the normal range?', ''], ['Is there heat after a reset?', ''], ['Is the programmer calling for heat?', '']];
+const stepsFor = (issue, product) => issue === 'Hot Water' ? { steps: HOT_WATER_STEPS, sample: true } : product === 'Heaters' ? { steps: HEATER_STEPS, sample: false } : { steps: BOILER_STEPS, sample: true };
+
+function CustomerRecord({ cust, cases }) {
+  const raised = cases.filter(c => c.custRef === cust.custRef).map(c => ({
+    date: scDate(c) || c.raised, issue: c.issue, ref: '#' + c.id,
+    notes: c.check ? c.check.faultText : c.stage === 'closed' ? c.fault : `Open: ${stageOf(c).label}`,
+    fitter: c.visits.map(v => v.fitter).join(', ') || (c.stage === 'closed' ? 'Phone' : 'Not assigned'),
+  }));
+  const past = [...raised, ...cust.past].sort((a, b) => b.date.localeCompare(a.date));
+  const status = accountStatus(cust);
+  const head = cols => <thead><tr className="border-b-2 border-ink">{cols.map(h => <th key={h} className="py-1 pr-4 text-sm">{h}</th>)}</tr></thead>;
+  return <div className="space-y-6">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div><p className="text-2xl font-bold">{cust.name}</p><p>{cust.line1}, {cust.town}, {cust.postcode}</p><p className="text-mute">{cust.custRef} · {cust.phone}</p></div>
+      <p className="flex items-center gap-2"><span className="text-sm">Account</span><Badge tone={STATUS_TONE[status]}>{status}</Badge></p>
+    </div>
+    <div className="overflow-x-auto"><h4 className="font-bold mb-1">Orders and installed products</h4>
+      {cust.products.length ? <table className="w-full text-left text-sm">{head(['Product','Order','Ordered','Installed','Fitter','Cover'])}
+        <tbody>{cust.products.map((p, i) => <tr key={i} className="border-b border-line"><td className="py-2 pr-4"><b>{p.model}</b><span className="block text-mute">{p.room}</span></td><td className="pr-4">{p.orderRef}</td><td className="pr-4">{fmt(p.orderDate)}</td><td className="pr-4">{fmt(p.installDate)}</td><td className="pr-4">{p.fitter}</td><td><Badge tone={inCover(cust, p) ? 'blue' : 'yellow'}>{inCover(cust, p) ? 'In warranty' : 'Out'}</Badge></td></tr>)}</tbody></table>
+        : <p className="text-sm">No products on this account.</p>}</div>
+    <div className="overflow-x-auto"><h4 className="font-bold mb-1">Previous service calls</h4>
+      {past.length ? <table className="w-full text-left text-sm">{head(['Date','Issue','Resolution notes','Fitter'])}
+        <tbody>{past.map((s, i) => <tr key={i} className="border-b border-line align-top"><td className="py-2 pr-4">{fmt(s.date)}{s.ref && <span className="block text-mute">{s.ref}</span>}</td><td className="pr-4">{s.issue}</td><td className="pr-4">{s.notes}</td><td>{s.fitter}</td></tr>)}</tbody></table>
+        : <p className="text-sm">None.</p>}</div>
+  </div>;
+}
+
+/* ---------- Tech Support: take a call ---------- */
+const CALL_STEPS = ['Find','Verify','Record','Diagnose','Job sheet'];
+const squash = s => s.replace(/\s/g, '').toUpperCase();
+function NewCall({ cases, onCancel, onSave, onHandover, onContext }) {
+  const [handover, setHandover] = useState('');
+  const [step, setStep] = useState(0);
+  const [postcode, setPostcode] = useState('');
+  const [matches, setMatches] = useState(null);
+  const [cust, setCust] = useState(null);
+  const [okName, setOkName] = useState(false), [okLine, setOkLine] = useState(false);
+  const [issue, setIssue] = useState(''), [pick, setPick] = useState(null), [answers, setAnswers] = useState({});
+  const [needed, setNeeded] = useState(''), [visit, setVisit] = useState('');
+  const [remedy, setRemedy] = useState(''), [parts, setParts] = useState([]), [qty, setQty] = useState({});
+  const [chargeable, setChargeable] = useState(''), [reason, setReason] = useState(''), [notes, setNotes] = useState('');
+  const go = n => { setStep(n); scrollTo(0, 0); };
+  const search = () => setMatches(CUSTOMERS.filter(c => squash(c.postcode) === squash(postcode)));
+  const product = pick === null ? null : cust.products[pick];
+  useEffect(() => { onContext({ issue: issue === 'Heating' ? 'No Heating' : issue === 'Hot Water' ? 'No Hot Water' : '', product: product?.product }); }, [issue, pick]);
+  const flow = product && issue ? stepsFor(issue, product.product) : null;
+  const next = flow ? flow.steps.findIndex((_, i) => !answers[i]) : -1;
+  const diagnosis = () => flow ? flow.steps.map((s, i) => answers[i] && `${i + 1}. ${s[0]} ${answers[i]}`).filter(Boolean) : [];
+
+  const startJob = () => {
+    const covered = inCover(cust, product);
+    setVisit('yes'); setChargeable(c => c || (covered ? 'No' : 'Yes')); setReason(r => r || (covered ? '' : 'Out of warranty'));
+  };
+  const jobParts = remedy === 'Product replacement' ? [`Replacement ${product?.model}`] : remedy === 'Parts required' ? parts : [];
+  const missing = visit !== 'yes' ? [] : [!remedy && 'what is required', remedy === 'Parts required' && !parts.length && 'which parts', !needed && 'who is needed', !chargeable && 'chargeable', chargeable === 'Yes' && !reason && 'charge reason', !notes.trim() && 'diagnostic notes'].filter(Boolean);
+  const save = resolved => onSave({
+    custRef: cust.custRef, name: cust.name, address: `${cust.line1}, ${cust.town}`, postcode: cust.postcode, phone: cust.phone, heatcare: !!cust.heatcare,
+    product: product.product, model: product.model, installDate: product.installDate, installer: product.fitter,
+    issue: issue === 'Heating' ? 'No Heating' : 'No Hot Water', fault: notes.trim(),
+    needed: resolved ? '' : needed, remedy: resolved ? 'Resolved on the phone' : remedy,
+    chargeable: !resolved && chargeable === 'Yes' ? reason : 'Not chargeable', parts: resolved ? [] : jobParts, qty: resolved ? {} : qty,
+  }, diagnosis(), resolved);
+  const open = cust ? cases.find(c => c.custRef === cust.custRef && c.stage !== 'closed') : null;
+  const status = cust && accountStatus(cust);
+
+  return <div>
+    <div className="flex justify-between items-start gap-4"><h2 className="text-2xl font-bold tracking-tight">New tech call</h2><Button variant="ghost" onClick={onCancel}>Cancel</Button></div>
+    <ol className="grid grid-flow-col auto-cols-fr gap-1 mt-4 mb-8" aria-label="Call steps">{(isBarred(cust) ? [...CALL_STEPS.slice(0, 3), 'Hand over'] : CALL_STEPS).map((s, i) => <li key={s} aria-current={i === step ? 'step' : undefined} className={cx('border-t-[6px] pt-1 text-sm', i === step ? 'border-red font-bold' : i < step ? 'border-ink' : 'border-line text-mute')}>{s}</li>)}</ol>
+
+    {step === 0 && <div className="space-y-4">
+      <p className="text-xl font-bold">Ask for the postcode.</p>
+      <form className="flex gap-3 max-w-md" onSubmit={e => { e.preventDefault(); search(); }}><input autoFocus aria-label="Postcode" className={cx(fieldCls, 'uppercase text-xl')} value={postcode} onChange={e => { setPostcode(e.target.value); setMatches(null); }} /><Button type="submit" variant="accent" disabled={!postcode.trim()}>Search</Button></form>
+      <p className="text-sm text-mute">Sample postcodes: TD9 7XX, LE16 9XX, LE15 6XX.</p>
+      {matches && !matches.length && <p role="alert" className="font-bold">No customer at {postcode.toUpperCase()}. Check the postcode with the caller.</p>}
+      {matches?.map(m => <button type="button" key={m.custRef} className="block w-full text-left border-2 border-ink bg-white p-4 hover:shadow-[4px_4px_0_#141414]" onClick={() => { setCust(m); setOkName(false); setOkLine(false); setPick(null); setIssue(''); setAnswers({}); setVisit(''); setNeeded(''); setRemedy(''); setParts([]); setQty({}); setChargeable(''); setReason(''); setNotes(''); setHandover(''); go(1); }}><b>{m.name}</b><span className="block text-sm">{m.line1}, {m.town}</span></button>)}
+    </div>}
+
+    {step === 1 && <div className="space-y-4">
+      <p className="text-xl font-bold">Ask the caller for their name and first line of address.</p>
+      {[[okName, setOkName, 'Name', cust.name], [okLine, setOkLine, 'First line of address', cust.line1]].map(([on, set, label, value]) => <label key={label} className={cx('flex items-center gap-4 p-4 border-2 border-ink cursor-pointer', on ? 'bg-ink text-paper' : 'bg-white')}>
+        <input type="checkbox" className="w-6 h-6 accent-red" checked={on} onChange={e => set(e.target.checked)} /><span><span className="block text-sm">{label} matches</span><b className="text-xl">{value}</b></span></label>)}
+      <div className="flex flex-wrap gap-3"><Button variant="accent" size="lg" disabled={!okName || !okLine} onClick={() => go(2)}>Open customer record</Button><Button variant="outline" size="lg" onClick={() => go(0)}>Does not match</Button></div>
+    </div>}
+
+    {step === 2 && <div className="space-y-6">
+      {(status === 'Frozen' || status === 'Cancelled') && <p role="alert" className={cx('p-3 font-bold', status === 'Frozen' ? 'bg-yellow' : 'bg-red text-white')}>Account {status.toLowerCase()}. Do not diagnose. Pass the caller to Customer Care.</p>}
+      {open && <p className="border-l-4 border-red pl-3 font-bold">Call #{open.id} is already open for this customer: {stageOf(open).label}.</p>}
+      <CustomerRecord cust={cust} cases={cases} />
+      {isBarred(cust) ? <div className="space-y-3">
+        <Field label="Why is the customer calling?"><Textarea value={handover} onChange={setHandover} /></Field>
+        <Button variant="accent" size="lg" disabled={!handover.trim()} onClick={() => onHandover(cust, handover.trim())}>Pass to Customer Care</Button>
+      </div> : <Button variant="accent" size="lg" disabled={!cust.products.length} onClick={() => go(3)}>Start diagnosis</Button>}
+    </div>}
+
+    {step === 3 && <div className="space-y-6">
+      <Choice label="What is the issue?" options={['Heating','Hot Water']} value={issue} onChange={v => { setIssue(v); setAnswers({}); }} />
+      <Choice label="Which product?" options={cust.products.map(p => `${p.model}, ${p.room}`)} value={product && `${product.model}, ${product.room}`} onChange={v => { setPick(cust.products.findIndex(p => `${p.model}, ${p.room}` === v)); setAnswers({}); setRemedy(''); setChargeable(''); setReason(''); setVisit(''); }} />
+      {flow && <Section title="Phone diagnostics" aside={<span className="text-mute">{Object.keys(answers).length} of {flow.steps.length}</span>}>
+        {flow.sample && <p className="mb-2"><Badge tone="yellow">Sample steps</Badge></p>}
+        <ol>{flow.steps.map((s, i) => <li key={i} className={cx("flex flex-wrap gap-3 items-center justify-between border-b border-line px-2 py-1 min-h-[44px]", i === next ? "bg-white border-l-4 border-l-red" : !answers[i] && "text-mute")}>
+          <span className="flex-1 min-w-[220px]"><b className="mr-2">{i + 1}</b>{s[0]}{s[1] && <span className="block text-sm text-mute">{s[1]}</span>}</span>
+          {answers[i] ? <span className="flex items-center gap-3"><b>{answers[i]}</b><Button variant="ghost" size="sm" onClick={() => setAnswers(a => Object.fromEntries(Object.entries(a).filter(([k]) => +k < i)))}>Change</Button></span>
+            : i === next && <span className="flex gap-2">{(flow.steps === HEATER_STEPS && (i === 0 || i === 7) ? ['Noted'] : ['Yes','No']).map(o => <Button key={o} variant="outline" size="sm" onClick={() => setAnswers(a => ({ ...a, [i]: o }))}>{o}</Button>)}</span>}
+        </li>)}</ol>
+      </Section>}
+      <Button variant="accent" size="lg" disabled={!flow || !Object.keys(answers).length} onClick={() => go(4)}>Record the outcome</Button>
+    </div>}
+
+    {step === 4 && <div className="space-y-6">
+      <p className="font-bold">{cust.name} · {product.model}, {product.room} · {issue}</p>
+      <Choice label="Is a service call required?" options={['Yes','No, fixed on the phone']} value={visit === 'yes' ? 'Yes' : visit === 'no' ? 'No, fixed on the phone' : ''} onChange={v => v === 'Yes' ? startJob() : setVisit('no')} />
+      {visit === 'yes' && <>
+        <Choice label="Is it chargeable?" options={['Yes','No']} value={chargeable} onChange={setChargeable} />
+        {chargeable === 'Yes' && <Choice label="Reason for charge" options={CHARGEABLE.slice(1)} value={reason} onChange={setReason} />}
+        <Choice label="What is required?" options={['Parts required','Product replacement','Remedial work only']} value={remedy} onChange={setRemedy} />
+        {remedy === 'Parts required' && <PartsPicker value={parts} onChange={setParts} qty={qty} onQty={setQty} />}
+        {remedy === 'Product replacement' && <p className="border-l-4 border-yellow pl-3">Warehouse will be asked to confirm a replacement {product.model}.</p>}
+        <Choice label="Who is needed?" options={['Electrical','Plumbing','Both']} value={needed} onChange={setNeeded} />
+      </>}
+      {visit && <Field label="Diagnostic notes"><Textarea value={notes} onChange={setNotes} /></Field>}
+      {visit === 'yes' && <div className="space-y-2">
+        <Button variant="accent" size="lg" disabled={missing.length > 0} onClick={() => save(false)}>Request date and installer</Button>
+        {jobParts.length > 0 && <p className="text-sm">Goes to Warehouse first. Installations can offer dates once stock or a delivery date is confirmed.</p>}
+        <Missing list={missing} /></div>}
+      {visit === 'no' && <Button variant="accent" size="lg" disabled={!notes.trim()} onClick={() => save(true)}>Close as resolved</Button>}
+      <Button variant="ghost" className="px-0" onClick={() => go(3)}>Back to diagnosis</Button>
+    </div>}
+  </div>;
+}
+
+/* ---------- Stage actions ---------- */
+function DatesAction({ c, act }) {
+  const [picked, setPicked] = useState([]);
+  const held = c.partsStatus === 'hold';
+  const days = workingDays(held ? c.partsDate : null);
+  const [day, setDay] = useState(days[0]);
+  const key = s => s.date + s.window + s.fitter;
+  const slots = FITTERS.flatMap(fitter => ['AM','PM'].map(window => ({ date: day, window, fitter }))).sort((a, b) => VANS[a.fitter][1] - VANS[b.fitter][1]);
+  const has = s => picked.some(p => key(p) === key(s));
+  if (partsBlocked(c)) return <p><Badge tone="red">Waiting for Warehouse to confirm stock or a delivery date</Badge></p>;
+  const parts = c.partsStatus === 'allocated' ? ['Parts ready', 'blue'] : c.partsStatus === 'none' ? ['No parts needed', 'blue'] : held ? [`Parts due ${fmt(c.partsDate)}`, 'red'] : ['Parts not yet allocated', 'yellow'];
+  return <div className="space-y-4">
+    {c.rejected && <div className="border-l-4 border-yellow pl-3"><p className="font-bold">Customer declined {c.rejected.map(slotText).join('; ')}</p><p>{c.declineReason}</p></div>}
+    <p className="flex flex-wrap items-center gap-2"><Badge tone={parts[1]}>{parts[0]}</Badge>{held && <span className="text-sm">Earlier dates are not offered.</span>}</p>
+    <Field label="Day" className="max-w-xs"><select className={fieldCls} value={day} onChange={e => setDay(e.target.value)}>{days.map(d => <option key={d} value={d}>{new Date(d).toLocaleDateString('en-GB', { weekday: 'short' })} {fmt(d)}</option>)}</select></Field>
+    <ul className="border-t-2 border-ink">{slots.map(s => <li key={key(s)} className="border-b border-line"><label className={cx('flex items-center gap-3 min-h-[48px] px-2 cursor-pointer', has(s) && 'bg-paper font-bold')}>
+      <input type="checkbox" className="w-5 h-5 accent-black" checked={has(s)} onChange={() => setPicked(p => has(s) ? p.filter(x => key(x) !== key(s)) : [...p, s])} />
+      <span className="w-10">{s.window}</span><span className="flex-1">{s.fitter}<span className="block text-sm text-mute font-normal">{VANS[s.fitter][0]}</span></span><span className="text-sm">{VANS[s.fitter][1]} miles</span></label></li>)}</ul>
+    {picked.length > 0 && <ul className="flex flex-wrap gap-2">{picked.map(s => <li key={key(s)}><button type="button" className="min-h-[36px] px-3 border-2 border-ink text-sm" onClick={() => setPicked(p => p.filter(x => key(x) !== key(s)))} aria-label={'Remove ' + slotText(s)}>{slotText(s)} ×</button></li>)}</ul>}
+    <Button variant="accent" disabled={!picked.length} onClick={() => act({ proposed: picked, stage: 'confirm' }, `${picked.length} slot${picked.length > 1 ? 's' : ''} sent to Tech Support`)}>Send to Tech Support</Button></div>;
+}
+function ConfirmAction({ c, act }) {
+  const [pick, setPick] = useState(''), [access, setAccess] = useState(c.access || ''), [note, setNote] = useState('');
+  const offered = c.partsStatus === 'hold' ? c.proposed.filter(s => s.date >= c.partsDate) : c.proposed;
+  const logged = outcome => ({ calls: [...(c.calls || []), { date: today(), time: new Date().toTimeString().slice(0, 5), outcome, note }] });
+  const attempt = outcome => { act(logged(outcome), `Call: ${outcome.toLowerCase()}`); setNote(''); };
+  return <div className="space-y-4"><p>Call <b>{c.name}</b> on <a className="underline font-bold" href={'tel:' + c.phone.replace(/\s/g, '')}>{c.phone}</a> and agree a slot.</p>
+    <Choice label="Slot the customer accepted" options={offered.map(slotText)} value={pick} onChange={setPick} />
+    <Field label="Access notes for the fitter" hint="Parking, keys, pets, who will be in."><Textarea value={access} onChange={setAccess} /></Field>
+    <Field label="Call note" hint="Needed if no date suits. Say when the customer can do."><Input value={note} onChange={setNote} /></Field>
+    <div className="flex flex-wrap gap-3"><Button variant="accent" disabled={!pick} onClick={() => act({ ...logged('Date agreed'), access, agreed: offered.find(s => slotText(s) === pick), visits: [offered.find(s => slotText(s) === pick)], stage: 'visit' }, `Customer agreed ${pick}. Service call is live`)}>Customer agrees: make live</Button>
+      <Button variant="outline" onClick={() => attempt('No answer')}>Log no answer</Button>
+      <Button variant="outline" disabled={!note.trim()} onClick={() => act({ ...logged('No date suits'), access, rejected: c.proposed, declineReason: note.trim(), proposed: [], stage: 'dates' }, 'Customer declined. Returned to Installations')}>No date suits</Button></div></div>;
+}
+function SecondVisit({ c, act }) {
+  const [fitter, setFitter] = useState(''), [date, setDate] = useState('');
+  return <div className="space-y-4"><p>First visit: <b>{fmt(c.visits[0].date)} {c.visits[0].window}, {c.visits[0].fitter}</b>. This job needs both trades.</p>
+    <div className="grid sm:grid-cols-2 gap-4"><Field label="Second fitter"><Select value={fitter} onChange={setFitter} options={FITTERS} /></Field><Field label="Second visit date" hint="The later date becomes the S/C date."><Input type="date" min={c.visits[0].date} value={date} onChange={setDate} /></Field></div>
+    <Button variant="accent" disabled={!fitter || !date} onClick={() => act({ visits: [...c.visits, { date, fitter }] }, `Second visit booked with ${fitter} for ${fmt(date)}`)}>Add to Installations calendar</Button></div>;
+}function WarehouseAction({ c, act }) {
+  const [parts, setParts] = useState(c.parts), [due, setDue] = useState(c.partsDate || ''), [qty, setQty] = useState(c.qty || {});
+  if (partsReady(c)) return <p>{c.partsStatus === 'none' ? 'No parts needed for this visit.' : `Allocated: ${partList(c.parts, c.qty)}.`}</p>;
+  return <div className="space-y-4">{c.partsStatus === 'hold' && <p><Badge tone="red">On hold since {fmt(c.holdDate)}. {c.partsDate ? 'Parts due ' + fmt(c.partsDate) : 'No delivery date yet'}</Badge></p>}
+    <PartsPicker value={parts} onChange={setParts} qty={qty} onQty={setQty} />
+    <div className="flex flex-wrap gap-3 items-end">
+      <Button variant="accent" onClick={() => act({ parts, qty, partsStatus: parts.length ? 'allocated' : 'none', ...(c.partsStatus === 'hold' ? { releaseDate: today() } : {}) }, parts.length ? `Allocated ${parts.join(', ')}` : 'No parts needed')}>{parts.length ? 'Allocate and issue' : 'No parts needed'}</Button>
+      <Field label="Out of stock: delivery date"><Input type="date" min={today()} value={due} onChange={setDue} /></Field>
+      <Button variant="outline" disabled={!due || !parts.length} onClick={() => act({ parts, qty, partsStatus: 'hold', partsDate: due, holdDate: c.holdDate || today() }, `On hold, parts due ${fmt(due)}`)}>Confirm delivery date</Button>
+      <Button variant="outline" disabled={!parts.length} onClick={() => act({ parts, qty, partsStatus: 'hold', partsDate: undefined, holdDate: c.holdDate || today() }, 'Out of stock, no delivery date yet')}>No date yet</Button></div></div>;
+}
+function TriageAction({ c, act }) {
+  const [needed, setNeeded] = useState(c.needed), [parts, setParts] = useState(c.parts), [fault, setFault] = useState(c.fault), [chargeable, setCh] = useState(c.chargeable), [qty, setQty] = useState(c.qty || {});
+  return <div className="space-y-4"><p>Re-raised automatically from #{c.parent}. Check the details before it goes to Installations.</p>
+    <Field label="What needs doing"><Textarea value={fault} onChange={setFault} /></Field>
+    <Choice label="Who is needed" options={['Electrical','Plumbing','Both']} value={needed} onChange={setNeeded} />
+    <Choice label="Chargeable" options={CHARGEABLE} value={chargeable} onChange={setCh} />
+    <PartsPicker value={parts} onChange={setParts} qty={qty} onQty={setQty} />
+    <Button variant="accent" disabled={!fault} onClick={() => act({ needed, parts, qty,fault, chargeable, stage: 'dates', partsStatus: parts.length ? 'check' : 'none' }, 'Triaged and sent to Installations')}>Send to Installations</Button></div>;
+}
+
+function RcaAction({ c, act }) {
+  const [r, set] = useState(() => suggest(c));
+  const up = k => v => set(s => ({ ...s, [k]: v }));
+  const labels = { cause: 'cause', charged: 'charged', chargeback: 'supplier chargeback', ...(c.parent ? { repeatReason: 'reason for repeat' } : {}) };
+  const missing = Object.keys(labels).filter(k => !r[k]).map(k => labels[k]);
+  return <div className="space-y-6">
+    <div><h4 className="font-bold mb-2">Filled by the CRM</h4><Facts rows={autoFields(c)} /></div>
+    <div><h4 className="font-bold mb-2">Confirm the suggestions</h4><div className="grid sm:grid-cols-2 gap-4">
+      <Field label="Cause" hint={`Fitter: ${c.check.rootCause}, ${c.check.outcome}`}><Select value={r.cause} onChange={up('cause')} options={CAUSES} /></Field>
+      <Field label="Charged"><Select value={r.charged} onChange={up('charged')} options={CHARGED} /></Field>
+      <Field label="Component fault"><Input value={r.component} onChange={up('component')} /></Field>
+      <Field label="Person at fault" hint={r.person !== 'Not applicable' ? 'Check whether charges apply.' : null}><Input value={r.person} onChange={up('person')} /></Field>
+      <Field label="Correctly diagnosed"><Select value={r.diagnosed} onChange={up('diagnosed')} options={['Yes','No','Partly']} /></Field>
+      <Field label="Who should have paid"><Select value={r.payer} onChange={up('payer')} options={PAYERS} /></Field>
+      <Field label="Repeat visit avoidable"><Select value={r.avoidable} onChange={up('avoidable')} options={['Yes','No']} /></Field>
+      <Field label="Raising department"><Select value={r.dept} onChange={up('dept')} options={DEPTS} /></Field>
+      <Field label="Manufacturer"><Select value={r.manufacturer} onChange={up('manufacturer')} options={MANUFACTURERS} /></Field>
+    </div></div>
+    <div><h4 className="font-bold mb-2">Your answers</h4><div className="space-y-4">
+      <Choice label="Supplier chargeback" options={['Yes','No','Awaiting part return']} value={r.chargeback} onChange={up('chargeback')} />
+      <Field label={c.parent ? 'Reason for repeat' : 'Reason for repeat (if any)'}><Input value={r.repeatReason} onChange={up('repeatReason')} /></Field>
+      <Field label="Comment" hint={c.check.comments && `Fitter wrote: ${c.check.comments}`}><Textarea value={r.comment} onChange={up('comment')} /></Field>
+    </div></div>
+    <Button variant="accent" size="lg" disabled={missing.length > 0} onClick={() => act({ rca: r, stage: 'closed', closed: today() }, 'Root cause confirmed. Call closed')}>Confirm and close</Button>
+    <Missing list={missing} />
+  </div>;
+}
+
+function CareAction({ c, act }) {
+  const [note, setNote] = useState('');
+  return <div className="space-y-4"><p>Call <b>{c.name}</b> on <a className="underline font-bold" href={'tel:' + c.phone.replace(/\s/g, '')}>{c.phone}</a>.</p>
+    <Field label="What was agreed?"><Textarea value={note} onChange={setNote} /></Field>
+    <Button variant="accent" disabled={!note.trim()} onClick={() => act({ stage: 'closed', closed: today(), careNote: note.trim() }, `Customer Care: ${note.trim()}`)}>Close</Button></div>;
+}
+
+/* ---------- Engineer checklist (iPad) ---------- */
+const shrink = file => new Promise((res, rej) => {
+  const img = new Image(), url = URL.createObjectURL(file);
+  img.onload = () => { const k = Math.min(1, 900 / Math.max(img.width, img.height)), el = document.createElement('canvas'); el.width = img.width * k; el.height = img.height * k; el.getContext('2d').drawImage(img, 0, 0, el.width, el.height); URL.revokeObjectURL(url); res(el.toDataURL('image/jpeg', 0.7)); };
+  img.onerror = rej; img.src = url;
+});
+const PAGES = [
+  { title: 'Fault', req: { workType: 'type of work', reason: 'reason for visit', faultFound: 'fault found', faultCategory: 'fault category', faultText: 'fault description', asDescribed: 'job sheet question' } },
+  { title: 'Work', req: { work: 'work carried out', partsAnswer: 'parts used', chargedParts: 'parts charged', outcome: 'outcome' } },
+  { title: 'Cause', req: { rootCause: 'root cause', responsibility: 'responsibility', avoidable: 'visit avoidable' } },
+  { title: 'Photos', req: {} },
+];
+function pageMissing(i, k) {
+  const m = Object.entries(PAGES[i].req).filter(([key]) => !k[key] || (Array.isArray(k[key]) && !k[key].length)).map(([, v]) => v);
+  if (i === 1 && k.partsAnswer === 'Parts Used' && !k.partsUsed.length) m.push('which parts');
+  if (i === 3) ['before','after'].forEach(p => !k.photos[p] && m.push(p + ' photo'));
+  return m;
+}
+function Checklist({ c, act, saveDraft, submit }) {
+  const [k, set] = useState(() => c.draft || { workType: c.needed, reason: c.issue, work: [], partsUsed: [], photos: {} });
+  const [page, setPage] = useState(0);
+  const [error, setError] = useState('');
+  useEffect(() => { saveDraft(k); }, [k]);
+  const up = key => v => set(s => ({ ...s, [key]: v }));
+  const missing = pageMissing(page, k);
+  const all = PAGES.flatMap((_, i) => pageMissing(i, k));
+  const photo = slot => async e => {
+    const file = e.target.files[0]; if (!file) return;
+    try { const data = await shrink(file); set(s => ({ ...s, photos: { ...s.photos, [slot]: data } })); setError(''); }
+    catch { setError('That file could not be read as a photo. Take it again.'); }
+  };
+  if (!partsReady(c)) return <p><Badge tone="red">{c.partsStatus === 'hold' ? `Held for parts, due ${fmt(c.partsDate)}` : 'Warehouse has not issued parts yet'}</Badge></p>;
+  return <div>
+    {c.access && <p className="border-l-4 border-yellow pl-3 mb-5"><b className="block">Access</b>{c.access}</p>}
+    <nav className="grid grid-cols-4 mb-6" aria-label="Checklist pages">{PAGES.map((p, i) => <button type="button" key={p.title} onClick={() => setPage(i)} aria-current={i === page ? 'step' : undefined} className={cx('min-h-[52px] text-left border-t-4 pt-2', i === page ? 'border-red font-bold' : pageMissing(i, k).length ? 'border-line' : 'border-ink')}>{i + 1} {p.title}</button>)}</nav>
+    <div className="space-y-6">
+      {page === 0 && <>
+        <Choice label="Type of work" options={['Electrical','Plumbing','Both']} value={k.workType} onChange={up('workType')} />
+        <Choice label="Reason for visit" options={ISSUES} value={k.reason} onChange={up('reason')} />
+        <Choice label="Fault found" options={['Yes','No']} value={k.faultFound} onChange={up('faultFound')} />
+        <Choice label="Fault category" options={['Product Fault','Installation Fault','Electrical Supply','Plumbing Issue','User/Programming','External/Other']} value={k.faultCategory} onChange={up('faultCategory')} />
+        <Field label="Fault description"><Textarea value={k.faultText} onChange={up('faultText')} /></Field>
+        <Choice label="Was the fault as described on the job sheet?" options={['Yes','No']} value={k.asDescribed} onChange={up('asDescribed')} />
+      </>}
+      {page === 1 && <>
+        <Choice label="Work carried out" multi options={['Repair Completed','Parts Replaced','Adjustment Made','System Reset','Installation Corrected','Further Visit Required','No Repair Required']} value={k.work} onChange={up('work')} />
+        <Choice label="Parts used" options={['No Parts Used','Parts Used']} value={k.partsAnswer} onChange={v => set(s => ({ ...s, partsAnswer: v, partsUsed: v === 'Parts Used' ? (s.partsUsed.length ? s.partsUsed : c.parts) : [], usedQty: s.usedQty || c.qty }))} />
+        {k.partsAnswer === 'Parts Used' && <PartsPicker value={k.partsUsed} onChange={up('partsUsed')} qty={k.usedQty} onQty={up('usedQty')} />}
+        <Choice label="Did you charge the customer for parts?" options={['Yes','No']} value={k.chargedParts} onChange={up('chargedParts')} />
+        <Choice label="Outcome" options={OUTCOMES} value={k.outcome} onChange={up('outcome')} />
+        {k.outcome && k.outcome !== 'Fully Operational' && <p className="border-l-4 border-yellow pl-3">Submitting will re-raise a ticket with Tech Support.</p>}
+      </>}
+      {page === 2 && <>
+        <Choice label="Root cause" options={['Product','Installation','Electrical Supply','Plumbing','Customer Use','Unknown']} value={k.rootCause} onChange={up('rootCause')} />
+        <Choice label="Responsibility" options={PAYERS} value={k.responsibility} onChange={up('responsibility')} />
+        <Choice label="Was this visit avoidable?" options={['Yes','No']} value={k.avoidable} onChange={up('avoidable')} />
+        <Field label="Your comments (optional)"><Textarea value={k.comments} onChange={up('comments')} /></Field>
+      </>}
+      {page === 3 && <>
+        <div className="grid sm:grid-cols-2 gap-4">{[['before','Before work'],['after','After work']].map(([slot, label]) => <label key={slot} className="block cursor-pointer border-2 border-dashed border-ink bg-white min-h-[200px] p-3">
+          <span className="font-bold block mb-2">{label}</span>
+          {k.photos[slot] ? <img src={k.photos[slot]} alt={label} className="w-full max-h-64 object-contain" /> : <span className="text-mute">Tap to take or choose a photo</span>}
+          <input type="file" accept="image/*" capture="environment" className="sr-only" onChange={photo(slot)} />
+        </label>)}</div>
+        {error && <p role="alert" className="text-red font-bold">{error}</p>}
+        <p className="text-mute">Both photos are required to result the job and be paid.</p>
+      </>}
+    </div>
+    <div className="sticky bottom-0 bg-paper border-t-2 border-ink mt-8 py-3 space-y-2">
+      <Missing list={missing} />
+      <div className="flex justify-between gap-3"><Button variant="outline" size="lg" disabled={page === 0} onClick={() => { setPage(page - 1); scrollTo(0, 0); }}>Back</Button>
+        {page < 3 ? <Button size="lg" onClick={() => { setPage(page + 1); scrollTo(0, 0); }}>Next</Button> : <Button variant="accent" size="lg" disabled={all.length > 0} onClick={() => submit(k)}>Submit checklist</Button>}</div>
+    </div>
+  </div>;
+}
+
+/* ---------- Checklist document ---------- */
+function Sheet({ c, onClose }) {
+  const k = c.check;
+  return <div id="sheet" role="dialog" aria-modal="true" aria-label="Service call checklist" className="fixed inset-0 z-20 overflow-auto bg-ink/70 p-4">
+    <div className="max-w-3xl mx-auto bg-white p-8">
+      <div className="no-print flex justify-end gap-3 mb-4"><Button variant="outline" size="sm" onClick={() => print()}>Print or save PDF</Button><Button size="sm" onClick={onClose}>Close</Button></div>
+      <header className="bg-red text-white p-5 flex justify-between items-end"><div><p className="text-sm">Fischer Future Heat UK</p><h2 className="text-2xl font-bold">Service Call Checklist</h2></div><b>{c.id}</b></header>
+      <Section title="Job"><Facts rows={[['Customer', c.name], ['CustRef', c.custRef], ['Address', `${c.address || ''} ${c.postcode}`], ['Fitter', c.visits.map(v => v.fitter).join(', ')], ['Visit date', fmt(scDate(c))], ['Product', c.model]]} /></Section>
+      <Section title="Findings"><Facts rows={[['Type of work', k.workType], ['Reason', k.reason], ['Fault found', k.faultFound], ['Fault category', k.faultCategory], ['As on job sheet', k.asDescribed], ['Work carried out', k.work.join(', ')], ['Parts used', partList(k.partsUsed, k.usedQty) || 'None'], ['Parts charged', k.chargedParts], ['Outcome', k.outcome], ['Root cause', k.rootCause], ['Responsibility', k.responsibility], ['Avoidable', k.avoidable]]} />
+        <p className="mt-4"><b>Fault:</b> {k.faultText}</p>{k.comments && <p><b>Comments:</b> {k.comments}</p>}</Section>
+      {(k.photos.before || k.photos.after) && <Section title="Photos"><div className="grid grid-cols-2 gap-4">{['before','after'].map(s => k.photos[s] && <img key={s} src={k.photos[s]} alt={s + ' work'} />)}</div></Section>}
+    </div>
+  </div>;
+}
+
+/* ---------- Case view ---------- */
+function Rail({ c }) {
+  const at = stageOf(c).step;
+  const owners = ['tech','installs','warehouse','engineer','tech','register'];
+  return <ol className="grid grid-cols-3 sm:grid-cols-6 border-2 border-ink mt-2 bg-ink gap-[2px]" aria-label="Progress">{RAIL.map((r, i) => {
+    const done = c.stage === 'closed' || (i === 2 ? partsReady(c) : i < at);
+    const now = !done && (i === at || (i === 2 && at > 0 && at < 4));
+    const t = THEME[owners[i]];
+    return <li key={r} aria-current={now ? 'step' : undefined} className={cx('min-h-[34px] px-2 flex items-center gap-2', now ? cx(t.fill, t.on) : done ? 'bg-ink text-paper' : 'bg-paper text-mute')}>
+      <Shape team={owners[i]} size={12} className={now ? 'bg-current' : done ? 'bg-paper' : 'bg-line'} />
+      <span className="text-xs font-bold leading-tight">{r}<span className="sr-only">{done ? ', done' : now ? ', in progress' : ', not started'}</span></span></li>;
+  })}</ol>;
+}
+
+/* Where every open call is right now. Each block opens that team's queue. */
+function Overview({ cases, go, openCall }) {
+  const open = cases.filter(c => c.stage !== 'closed');
+  const oldest = open.reduce((m, c) => Math.max(m, daysBetween(c.raised, today())), 0);
+  const stats = [['Open calls', open.length], ['Visits today', open.filter(c => c.stage === 'visit' && scDate(c) === today()).length], ['On hold for parts', open.filter(c => c.partsStatus === 'hold').length], ['Oldest open, days', oldest]];
+  return <div>
+    <h2 className="text-2xl font-bold tracking-tight mb-4">Today</h2>
+    <dl className="grid grid-cols-4 gap-2 border-t-2 border-ink">{stats.map(([k, v]) => <div key={k} className="border-b border-ink py-2"><dd className="text-2xl font-bold leading-none">{v}</dd><dt className="text-xs">{k}</dt></div>)}</dl>
+    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 mt-3">{TEAMS.filter(t => !['register','lead'].includes(t[0])).map(([id, label]) => <button type="button" key={id} onClick={() => go(id)} className={cx('min-h-[72px] p-2 flex flex-col justify-between text-left hover:brightness-90', THEME[id].fill, THEME[id].on)}>
+      <span className="flex justify-between items-start"><span className="text-2xl font-bold leading-none">{queueFor(id, cases).length}</span><Shape team={id} size={18} className="bg-current" /></span>
+      <span className="font-bold text-sm">{label}</span></button>)}</div>
+    <h3 className="font-bold mt-4 mb-1">All open calls</h3>
+    <div className="overflow-x-auto bg-white border-2 border-ink"><table className="w-full text-left text-sm"><thead><tr className="border-b-2 border-ink">{['Call','Customer','Product','Issue','Stage','Days'].map(h => <th key={h} className="px-2 py-1">{h}</th>)}</tr></thead>
+      <tbody>{[...open].sort((a, b) => a.raised.localeCompare(b.raised)).map(c => <tr key={c.id} className="border-b border-line"><td className="px-2"><button type="button" className="underline font-bold min-h-[36px]" onClick={() => openCall(c.id)}>#{c.id}</button></td><td className="px-2">{c.name}</td><td className="px-2">{c.model}</td><td className="px-2">{c.issue}</td><td className="px-2">{stageOf(c).label}</td><td className="px-2">{daysBetween(c.raised, today())}</td></tr>)}</tbody></table></div>
+  </div>;
+}
+function CaseView({ c, team, split, cases, act, saveDraft, submit, openSheet }) {
+  const s = stageOf(c);
+  let title = s.label, body = null;
+  const held = c.partsStatus === 'hold';
+  const account = CUSTOMERS.find(x => x.custRef === c.custRef);
+  // Covers calls raised before an account was frozen or cancelled, and re-raised tickets.
+  if (c.stage === 'care') { if (team === 'care') body = <CareAction c={c} act={act} />; }
+  else if (team !== 'lead' && isBarred(account) && ['triage','dates','confirm'].includes(c.stage)) body = <div className="space-y-3"><p role="alert" className="font-bold">Account {account.status.toLowerCase()}. This call cannot be booked.</p><Button variant="accent" onClick={() => act({ stage: 'care' }, 'Passed to Customer Care')}>Pass to Customer Care</Button></div>;
+  else if (team === 'warehouse' && c.stage !== 'closed' && c.stage !== 'rca') { title = 'Stock and allocation'; body = <WarehouseAction c={c} act={act} />; }
+  else if (team === 'installs' && needsSecondVisit(c)) { title = 'Second visit'; body = <SecondVisit c={c} act={act} />; }
+  else if (s.team === team) {
+    if (c.stage === 'confirm' && partsBlocked(c)) body = <p><Badge tone="red">No date can be booked until Warehouse confirms stock or a delivery date</Badge></p>;
+    else if (c.stage === 'visit') body = <Checklist c={c} act={act} saveDraft={saveDraft} submit={submit} />;
+    else { const A = { triage: TriageAction, dates: DatesAction, confirm: ConfirmAction, rca: RcaAction }[c.stage]; body = <A c={c} act={act} />; }
+  }
+  return <article>
+    <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1"><h2 className="text-2xl font-bold tracking-tight">{c.name}</h2>{c.assignee && <Badge tone="blue">{c.assignee}</Badge>}<span className="text-mute">#{c.id} · {c.custRef}</span>{held && <Badge tone="red">Parts on hold</Badge>}{c.parent && <Badge tone="yellow">Repeat of #{c.parent}</Badge>}</div>
+    {c.stage !== 'care' && !c.handover && <Rail c={c} />}
+    <div className={cx(split && 'xl:grid xl:grid-cols-2 xl:gap-4 xl:items-start')}><div>
+    <section className="mt-3 border-2 border-ink bg-white">
+      <h3 className={cx('flex items-center gap-2 px-4 py-2 text-base font-bold', THEME[s.team || 'register'].fill, THEME[s.team || 'register'].on)}><Shape team={team === 'warehouse' ? 'warehouse' : s.team || 'register'} size={14} className="bg-current" />{title}</h3>
+      <div className="p-4">{body || <p>{!s.team ? `Closed on ${fmt(c.closed)}.` : team === 'lead' ? `With ${teamName(handlerOf(c))}. Days open: ${daysBetween(c.raised, today())}.` : `Waiting for ${teamName(s.team)}.`}</p>}</div>
+    </section>
+    </div><div>
+    {c.handover ? <Section title="Reason for call"><p className="text-lg mb-4">{c.fault}</p><Facts rows={[['Phone', c.phone], ['Address', ` ${c.postcode}`]]} /></Section> : <Section title="Job sheet">
+      <p className="text-lg mb-4 max-w-2xl">{c.fault}</p>
+      <Facts rows={[['Product', c.model], ['Issue', c.issue], ['Needed', c.needed], ['Required', c.remedy || 'Not set'], ['Chargeable', c.chargeable], ['Parts expected', partList(c.parts, c.qty) || 'None'], ['Phone', c.phone], ['Address', `${c.address || ''} ${c.postcode}`], ['Installed', fmt(c.installDate)], ['Visit', c.visits.length ? c.visits.map(v => `${fmt(v.date)} ${v.window || ''} ${v.fitter}`).join(', ') : 'Not booked'], ['Access notes', c.access || 'None']]} />
+      {c.calls?.length > 0 && <div className="mt-5"><h4 className="font-bold mb-1">Customer calls</h4><ul className="text-sm border-t-2 border-ink">{[...c.calls].reverse().map((x, i) => <li key={i} className="flex flex-wrap gap-x-4 py-1 border-b border-line"><span className="text-mute">{fmt(x.date)} {x.time}</span><b>{x.outcome}</b><span>{x.note}</span></li>)}</ul></div>}
+      {c.diagnosis?.length > 0 && <details className="mt-4"><summary className="cursor-pointer font-bold">Phone diagnosis ({c.diagnosis.length} steps)</summary><ul className="mt-2 text-sm">{c.diagnosis.map(d => <li key={d} className="py-1 border-b border-line">{d}</li>)}</ul></details>}
+    </Section>}
+    {(team === 'tech' || team === 'lead') && CUSTOMERS.some(x => x.custRef === c.custRef) && <Section title="Customer record"><details><summary className="cursor-pointer font-bold">Orders, products and previous calls</summary><div className="mt-4"><CustomerRecord cust={CUSTOMERS.find(x => x.custRef === c.custRef)} cases={cases} /></div></details></Section>}
+    {c.check && <Section title="Customer documents"><Button variant="outline" onClick={openSheet}>Service Call Checklist {c.id}</Button></Section>}
+    <Section title="History"><ul className="text-sm">{[...c.history].reverse().map((h, i) => <li key={i} className="flex gap-4 py-1 border-b border-line"><span className="text-mute w-24 shrink-0">{fmt(h.date)}</span>{h.text}</li>)}</ul>{!c.history.length && <p className="text-sm text-mute">No activity yet.</p>}</Section>
+    </div></div>
+  </article>;
+}
+
+/* ---------- Register ---------- */
+const registerRow = c => ({
+  ...Object.fromEntries(c.visits.length && c.check ? autoFields(c) : []),
+  'Manufacturer': c.rca.manufacturer, 'Raising department': c.rca.dept, 'Repeat visit avoidable': c.rca.avoidable, 'Who should have paid': c.rca.payer,
+  'Cause': c.rca.cause, 'Charged': c.rca.charged, 'Component fault': c.rca.component, 'Person at fault': c.rca.person, 'Correctly diagnosed': c.rca.diagnosed,
+  'Supplier chargeback': c.rca.chargeback, 'Reason for repeat': c.rca.repeatReason, 'Comment': c.rca.comment,
+});
+function exportCsv(rows) {
+  // Leading quote stops spreadsheet apps treating typed text as a formula.
+  const cell = v => { let s = String(v ?? ''); if (/^[=+\-@]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
+  const head = Object.keys(rows[0]);
+  const csv = [head, ...rows.map(r => head.map(h => r[h]))].map(r => r.map(cell).join(',')).join('\r\n');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv' })); a.download = `rca-${today()}.csv`; a.click(); URL.revokeObjectURL(a.href);
+}
+function Register({ cases, open }) {
+  const done = cases.filter(c => c.stage === 'closed' && c.rca);
+  return <main className="p-3">
+    <div className="flex flex-wrap justify-between items-end gap-4 border-b-2 border-ink pb-4"><h2 className="text-3xl font-bold tracking-tight">RCA register</h2><Button variant="outline" disabled={!done.length} onClick={() => exportCsv(done.map(registerRow))}>Export CSV</Button></div>
+    {!done.length ? <p className="py-8">No reviewed calls yet. Calls appear here once Tech Support confirms the root cause.</p> :
+    <div className="overflow-x-auto"><table className="w-full text-left"><thead><tr className="border-b border-ink">{['Call','S/C date','Customer','Model','Cause','Charged','Paid by'].map(h => <th key={h} className="py-2 pr-4 text-sm">{h}</th>)}</tr></thead>
+      <tbody>{done.map(c => <tr key={c.id} className="border-b border-line"><td className="py-2 pr-4"><button type="button" className="underline font-bold min-h-[36px]" onClick={() => open(c.id)}>#{c.id}</button></td><td className="pr-4">{fmt(scDate(c))}</td><td className="pr-4">{c.name}</td><td className="pr-4">{c.model}</td><td className="pr-4">{c.rca.cause}</td><td className="pr-4">{c.rca.charged}</td><td>{c.rca.payer}</td></tr>)}</tbody></table></div>}
+  </main>;
+}
+
+/* ---------- Team Lead ---------- */
+// The one team that has to act next.
+const handlerOf = c => {
+  if (c.stage === 'closed') return null;
+  if (c.stage === 'triage' || c.stage === 'rca') return 'tech';
+  if (c.stage === 'care') return 'care';
+  if (needsSecondVisit(c)) return 'installs';
+  if (c.stage === 'dates') return partsBlocked(c) ? 'warehouse' : 'installs';
+  if (c.stage === 'confirm') return partsBlocked(c) ? 'warehouse' : 'tech';
+  return partsReady(c) ? 'engineer' : 'warehouse';
+};
+// New: received today, or nobody has been assigned yet.
+const statusOf = c => c.stage === 'closed' ? 'Resolved' : c.raised === today() || !c.assignee ? 'New' : c.stage === 'rca' ? 'RCA' : 'Open';
+const STATUSES = [['All','Every call'],['New','Today or unassigned'],['Open','In progress'],['RCA','Awaiting review'],['Resolved','Closed']];
+const teamName = id => TEAMS.find(t => t[0] === id)?.[1];
+
+function TeamLead({ cases, status, setStatus, team, setTeam, member, setMember, assign, query, setQuery, openCall, reset }) {
+  const q = query.trim().toLowerCase();
+  const inStatus = cases.filter(c => status === 'All' || statusOf(c) === status);
+  const rows = inStatus.filter(c => (team === 'All' || handlerOf(c) === team) && (member === 'All' || (c.assignee || 'Unassigned') === member) && (!q || [c.id, c.name, c.custRef, c.postcode, c.model, c.issue, c.assignee].join(' ').toLowerCase().includes(q)))
+    .sort((a, b) => (a.stage === 'closed') - (b.stage === 'closed') || a.raised.localeCompare(b.raised) || a.id - b.id);
+  const note = c => [c.stage === 'dates' && partsBlocked(c) ? 'Waiting for stock' : stageOf(c).label,
+    c.partsStatus === 'hold' && c.stage !== 'closed' && (c.partsDate ? `Parts due ${fmt(c.partsDate)}` : 'No delivery date'),
+    c.stage === 'visit' && `Visit ${fmt(scDate(c))}`, c.parent && `Repeat of #${c.parent}`].filter(Boolean).join(' · ');
+  return <main className="p-3 space-y-3">
+    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2" role="group" aria-label="Filter by status">{STATUSES.map(([id, hint]) => <button type="button" key={id} aria-pressed={status === id} onClick={() => setStatus(id)} className={cx('text-left border-2 border-ink px-3 py-2', status === id ? 'bg-ink text-paper' : 'bg-white hover:bg-paper')}>
+      <span className="block text-2xl font-bold leading-none">{id === 'All' ? cases.length : cases.filter(c => statusOf(c) === id).length}</span><span className="block text-sm font-bold">{id}</span><span className="block text-xs">{hint}</span></button>)}</div>
+    <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filter by team"><span className="text-sm font-bold">With team</span>
+      {['All','tech','installs','warehouse','engineer','care'].map(id => <button type="button" key={id} aria-pressed={team === id} onClick={() => setTeam(id)} className={cx('flex items-center gap-2 min-h-[36px] px-3 border text-sm font-bold', team === id ? 'bg-ink text-paper border-ink' : 'bg-white border-line hover:border-ink')}>
+        {id !== 'All' && <Shape team={id} size={12} />}{id === 'All' ? 'All teams' : teamName(id)}<span>{id === 'All' ? inStatus.length : inStatus.filter(c => handlerOf(c) === id).length}</span></button>)}
+      <select aria-label="Filter by team member" className={cx(fieldCls, 'min-h-[36px] text-sm w-auto ml-auto')} value={member} onChange={e => setMember(e.target.value)}>
+        <option value="All">All members</option>
+        {['Unassigned', ...MEMBERS].map(m => <option key={m} value={m}>{m}{m === TEAM_LEAD ? ' (Team lead)' : ''}: {cases.filter(c => c.stage !== 'closed' && (c.assignee || 'Unassigned') === m).length} open</option>)}</select>
+      <input type="search" aria-label="Search all calls" placeholder="Search name, ref, postcode, product" className={cx(fieldCls, 'min-h-[36px] text-sm max-w-xs')} value={query} onChange={e => setQuery(e.target.value)} /></div>
+    <div className="overflow-x-auto bg-white border-2 border-ink"><table className="w-full text-left text-sm"><thead><tr className="border-b-2 border-ink">{['Call','Customer','Product','Issue','Status','Assigned to','With team','Stage','Raised','Days'].map(h => <th key={h} className="px-2 py-1">{h}</th>)}</tr></thead>
+      <tbody>{rows.map(c => { const h = handlerOf(c); return <tr key={c.id} className="border-b border-line">
+        <td className="px-2"><button type="button" className="underline font-bold min-h-[36px]" onClick={() => openCall(c.id)}>#{c.id}</button></td>
+        <td className="px-2">{c.name}<span className="block text-xs text-mute">{c.postcode}</span></td><td className="px-2">{c.model}</td><td className="px-2">{c.issue}</td>
+        <td className="px-2"><Badge tone={{ New: 'yellow', Open: 'plain', RCA: 'red', Resolved: 'blue' }[statusOf(c)]}>{statusOf(c)}</Badge></td>
+        <td className="px-2">{c.stage === 'closed' ? c.assignee || <span className="text-mute">Unassigned</span> :
+          <select aria-label={'Assign call ' + c.id} className={cx('min-h-[36px] border px-1', c.assignee ? 'bg-white border-line' : 'bg-yellow border-ink font-bold')} value={c.assignee || ''} onChange={e => assign(c.id, e.target.value)}>
+            <option value="">Unassigned</option>{MEMBERS.map(m => <option key={m}>{m}</option>)}</select>}</td>
+        <td className="px-2 whitespace-nowrap">{h ? <span className="flex items-center gap-2 font-bold"><Shape team={h} size={12} />{teamName(h)}</span> : <span className="text-mute">None</span>}</td>
+        <td className="px-2">{note(c)}</td><td className="px-2">{fmt(c.raised)}</td><td className="px-2">{daysBetween(c.raised, c.closed || today())}</td></tr>; })}</tbody></table>
+      {!rows.length && <p className="p-3 text-sm">No calls match these filters.</p>}</div>
+    <Button variant="ghost" size="sm" className="px-0" onClick={reset}>Reset sample data</Button>
+  </main>;
+}
+
+/* ---------- FAQ knowledge base ---------- */
+// Sample articles, partly drawn from the heater troubleshooting steps. To be replaced by approved content.
+const FAQS = [
+  { issue: 'No Heating', product: 'Heaters', q: 'Which thermostat modes stop heating?', a: 'Eco, Frost, Off and Timer. Ask the customer to select Manual or Comfort and turn the temperature to maximum.' },
+  { issue: 'No Heating', product: 'Heaters', q: 'Receiver light is off', a: 'Check the consumer unit, then the plug fuse or fused spur, then the isolator switch.' },
+  { issue: 'No Heating', product: 'Heaters', q: 'Thermostat and receiver not paired', a: 'Check the receiver LED status and re-pair the thermostat.' },
+  { issue: 'No Heating', q: 'Consumer unit has tripped', a: 'The customer can reset the MCB or RCD once. If it trips again, raise an electrical visit.' },
+  { issue: 'No Hot Water', q: 'Display is blank', a: 'Check the consumer unit, isolator and fused spur before raising a visit.' },
+  { issue: 'No Hot Water', q: 'Water is lukewarm', a: 'Check the timer settings and try boost. Note how long the customer waited.' },
+  { issue: 'Leak', q: 'Customer reports a leak', a: 'Ask them to turn off the water supply and keep clear of electrics. Raise a plumbing visit.' },
+  { issue: 'General', q: 'Is the visit chargeable?', a: 'Check warranty and HeatCare on the customer record. Customer damage and misuse are chargeable.' },
+  { issue: 'General', q: 'When can a date be booked?', a: 'When parts are in stock or Warehouse has confirmed a delivery date.' },
+];
+function Knowledge({ context }) {
+  const [q, setQ] = useState('');
+  const term = q.trim().toLowerCase();
+  const fits = f => (!context?.issue || f.issue === context.issue) && (!context?.product || !f.product || f.product === context.product);
+  const found = term ? FAQS.filter(f => (f.q + ' ' + f.a).toLowerCase().includes(term)) : FAQS;
+  const suggested = !term && context?.issue ? found.filter(fits) : [];
+  const rest = found.filter(f => !suggested.includes(f));
+  const list = (items, open) => <div>{items.map(f => <details key={f.q + open} open={open} className="border-b border-line bg-white"><summary className="cursor-pointer px-3 py-2 text-sm font-bold min-h-[40px]">{f.q}</summary><p className="px-3 pb-3 text-sm">{f.a}</p></details>)}</div>;
+  return <div className="border-2 border-ink bg-white min-h-full">
+    <div className="bg-ink text-paper px-3 py-2 flex items-center justify-between gap-2"><h2 className="font-bold">FAQ knowledge base</h2><Badge tone="yellow">Sample</Badge></div>
+    <div className="p-2"><input type="search" aria-label="Search the knowledge base" placeholder="Search fault, part or symptom" className={fieldCls} value={q} onChange={e => setQ(e.target.value)} /></div>
+    {suggested.length > 0 && <><h3 className="px-3 py-1 text-sm font-bold bg-yellow">For this call: {context.issue}</h3>{list(suggested, true)}<h3 className="px-3 py-1 mt-2 text-sm font-bold">All articles</h3></>}
+    {list(rest, false)}
+    {!found.length && <p className="px-3 pb-3 text-sm">No article matches. Try another word.</p>}
+  </div>;
+}
+
+/* ---------- Knack sign-in (OAuth with PKCE) ---------- */
+// Only on HTTPS: Knack does not accept http://localhost. Registered address: https://gitstan.github.io/beacon/
+const canSignIn = () => location.protocol === 'https:' && !!KNACK.clientId;
+const KNACK = { api: 'https://api.knack.com', appId: '694971cef749c9bcf87060fa', clientId: '6b26e4766bb704532d311499' };
+const redirectUri = () => location.origin + location.pathname;
+const b64url = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const randomText = n => b64url(crypto.getRandomValues(new Uint8Array(n)));
+const readTokens = () => JSON.parse(sessionStorage.getItem('knack.tokens') || 'null');
+
+async function tokenRequest(body) {
+  const res = await fetch(`${KNACK.api}/v1/oauth/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ ...body, client_id: KNACK.clientId }) });
+  const t = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(t.error_description || t.error || `Sign-in failed (${res.status})`);
+  sessionStorage.setItem('knack.tokens', JSON.stringify({ accessToken: t.access_token, refreshToken: t.refresh_token, expiresAt: Date.now() + t.expires_in * 1000 }));
+  return t.access_token;
+}
+
+async function signIn() {
+  const verifier = randomText(48), state = randomText(16);
+  const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+  sessionStorage.setItem('knack.pkce', JSON.stringify({ verifier, state }));
+  location.assign(`${KNACK.api}/v1/oauth/authorize?` + new URLSearchParams({ client_id: KNACK.clientId, redirect_uri: redirectUri(), response_type: 'code', code_challenge: challenge, code_challenge_method: 'S256', state }));
+}
+
+// One refresh at a time: Knack replaces both tokens on every refresh.
+let refreshing = null;
+async function accessToken(force = false) {
+  const t = readTokens();
+  if (!t) throw new Error('Not signed in');
+  if (!force && Date.now() < t.expiresAt - 60000) return t.accessToken;
+  refreshing ??= tokenRequest({ grant_type: 'refresh_token', refresh_token: t.refreshToken })
+    .catch(e => { sessionStorage.removeItem('knack.tokens'); throw e; }).finally(() => { refreshing = null; });
+  return refreshing;
+}
+
+async function knackFetch(path, options = {}, retried = false) {
+  const res = await fetch(KNACK.api + path, { ...options, headers: { 'X-Knack-Application-Id': KNACK.appId, Authorization: `Bearer ${await accessToken(retried)}`, ...(options.body ? { 'Content-Type': 'application/json' } : {}) } });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && !retried && data.errorCode !== 'invalid_token') return knackFetch(path, options, true);
+  if (!res.ok) throw new Error(`Knack error ${res.status}: ${data.errorCode || data.message || res.statusText}`);
+  return data;
+}
+
+async function finishSignIn() {
+  const params = new URLSearchParams(location.search), code = params.get('code');
+  if (!code) return;
+  const saved = JSON.parse(sessionStorage.getItem('knack.pkce') || 'null');
+  sessionStorage.removeItem('knack.pkce');
+  history.replaceState(null, '', redirectUri());
+  if (!saved || saved.state !== params.get('state')) throw new Error('Sign-in expired. Try again.');
+  await tokenRequest({ grant_type: 'authorization_code', code, redirect_uri: redirectUri(), code_verifier: saved.verifier });
+}
+
+function signOut() {
+  const t = readTokens();
+  sessionStorage.removeItem('knack.tokens');
+  const done = () => location.assign(redirectUri());
+  if (!t) return done();
+  fetch(`${KNACK.api}/v1/oauth/revoke`, { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ token: t.accessToken, client_id: KNACK.clientId }) }).catch(() => {}).finally(done);
+}
+
+function Account() {
+  const [name, setName] = useState(''), [error, setError] = useState('');
+  useEffect(() => {
+    if (!canSignIn()) return;
+    finishSignIn().then(() => readTokens() && knackFetch(`/v1/live-app/${KNACK.appId}/session`).then(d => setName(d.session.user.name.fullName)))
+      .catch(e => setError(e.message));
+  }, []);
+  if (!canSignIn()) return <span className="ml-auto text-xs text-mute">Sample data</span>;
+  return <div className="ml-auto flex items-center gap-2 text-sm">
+    {error && <span role="alert" className="text-red font-bold">{error}</span>}
+    {name ? <><b>{name}</b><Button variant="ghost" size="sm" onClick={signOut}>Sign out</Button></> : <Button variant="outline" size="sm" onClick={signIn}>Sign in</Button>}
+  </div>;
+}
+
+/* ---------- App ---------- */
+const queueFor = (team, cases) => cases.filter(c => team === 'warehouse' ? !partsReady(c) && !['triage','rca','care','closed'].includes(c.stage) : team === 'installs' ? (c.stage === 'dates' && !partsBlocked(c)) || needsSecondVisit(c) : stageOf(c).team === team).sort((a, b) => a.raised.localeCompare(b.raised) || a.id - b.id);
+
+function App() {
+  const [db, setDb] = useState(load);
+  const [team, setTeam] = useState('tech');
+  const [sel, setSel] = useState(null);
+  const [creating, setCreating] = useState(false);
+  const [callNo, setCallNo] = useState(0);
+  const [context, setContext] = useState(null);
+  const [faqOpen, setFaqOpen] = useState(false);
+  const startCall = () => { setCreating(true); setCallNo(n => n + 1); setSel(null); setNotice(''); setContext(null); scrollTo(0, 0); };
+  const [sheet, setSheet] = useState(false);
+  const [leadStatus, setLeadStatus] = useState('All'), [leadTeam, setLeadTeam] = useState('All'), [leadMember, setLeadMember] = useState('All');
+  const [notice, setNotice] = useState('');
+  const [query, setQuery] = useState('');
+  const [storageError, setStorageError] = useState(false);
+  useEffect(() => { try { localStorage.setItem(KEY, JSON.stringify(db)); setStorageError(false); } catch { setStorageError(true); } }, [db]);
+
+  const queue = queueFor(team, db.cases);
+  const q = query.trim().toLowerCase();
+  const list = q ? db.cases.filter(c => [c.id, c.name, c.custRef, c.postcode].join(' ').toLowerCase().includes(q)) : queue;
+  const current = db.cases.find(c => c.id === sel);
+  const patch = (id, changes, text) => setDb(d => ({ ...d, cases: d.cases.map(c => c.id === id ? { ...c, ...changes, history: text ? [...c.history, { date: today(), text }] : c.history } : c) }));
+  const assign = (id, name) => patch(id, { assignee: name || undefined }, name ? `Assigned to ${name} by ${TEAM_LEAD}` : 'Unassigned');
+  const open = id => { setSel(id); setCreating(false); scrollTo(0, 0); };
+  const act = (changes, text) => { patch(current.id, changes, text); setNotice(`#${current.id}: ${text}.`); };
+  const switchTeam = t => { setTeam(t); setSel(null); setCreating(false); setNotice(''); setQuery(''); };
+
+  const create = (f, diagnosis, resolved) => {
+    const id = db.next, text = resolved ? 'Resolved on the phone. No visit needed' : f.parts.length ? 'Job sheet sent. Waiting for Warehouse to confirm stock' : 'Date and installer requested from Installations';
+    const c = { ...base(f), id, raised: today(), diagnosis, stage: resolved ? 'closed' : 'dates', closed: resolved ? today() : undefined, partsStatus: resolved || !f.parts.length ? 'none' : 'check', history: [{ date: today(), text }] };
+    setDb(d => ({ next: d.next + 1, cases: [...d.cases, c] }));
+    open(id); setNotice(`#${id}: ${text}.`);
+  };
+  const handover = (cust, reason) => {
+    const id = db.next;
+    const c = { id, handover: true, custRef: cust.custRef, name: cust.name, address: `${cust.line1}, ${cust.town}`, postcode: cust.postcode, phone: cust.phone,
+      model: `Account ${cust.status.toLowerCase()}`, issue: 'Passed from Tech Support', fault: reason, parts: [], qty: {}, calls: [], visits: [], proposed: [], partsStatus: 'none',
+      raised: today(), stage: 'care', history: [{ date: today(), text: 'Passed to Customer Care' }] };
+    setDb(d => ({ next: d.next + 1, cases: [...d.cases, c] }));
+    setCreating(false); setNotice(`#${id}: ${cust.name} passed to Customer Care.`); scrollTo(0, 0);
+  };
+  const submit = k => {
+    const c = current, rebook = k.outcome !== 'Fully Operational';
+    setDb(d => {
+      let next = d.next;
+      const history = [...c.history, { date: today(), text: `Checklist submitted: ${k.outcome}. Saved to customer documents` }];
+      const cases = d.cases.map(x => x.id === c.id ? { ...x, check: k, draft: undefined, stage: 'rca', history } : x);
+      if (rebook) { cases.push({ ...c, assignee: undefined, id: next, parent: c.id, raised: today(), stage: 'triage', fault: `${k.outcome}. ${k.faultText}`, parts: [], qty: {}, calls: [], partsStatus: 'check', visits: [], proposed: [], rejected: undefined, declineReason: undefined, agreed: undefined, check: undefined, draft: undefined, holdDate: undefined, releaseDate: undefined, partsDate: undefined, history: [{ date: today(), text: `Re-raised from #${c.id}` }] }); next++; }
+      return { next, cases };
+    });
+    setNotice(`#${c.id}: checklist submitted.` + (rebook ? ` New ticket #${db.next} raised with Tech Support.` : ''));
+    setSel(null); scrollTo(0, 0);
+  };
+  const reset = () => { if (confirm('Replace all calls on this device with the sample data?')) { setDb(seed()); setSel(null); setCreating(false); setNotice(''); } };
+
+  return <>
+    <div id="app-shell">
+      <header className="bg-paper border-b-4 border-ink">
+        <div className="px-4 flex flex-wrap items-center gap-x-4">
+          <h1 className="font-bold text-xl tracking-tight py-2">Service Calls</h1>
+          <nav className="flex flex-wrap" aria-label="Team">{TEAMS.map(([id, label]) => { const n = id === 'register' ? 0 : queueFor(id, db.cases).length; const on = team === id; return <button type="button" key={id} aria-current={on ? 'page' : undefined} onClick={() => switchTeam(id)} className={cx('flex items-center gap-2 min-h-[44px] px-3 text-sm font-bold', on ? cx(THEME[id].fill, THEME[id].on) : 'hover:bg-white')}><Shape team={id} size={12} className={on ? 'bg-current' : null} />{label}{n > 0 && <span>{n}</span>}</button>; })}</nav>
+          <Account />
+        </div>
+      </header>
+      <div aria-live="polite">{notice && <p className="bg-blue text-white px-6 py-2 text-center">{notice}</p>}</div>
+      {storageError && <p role="alert" className="bg-red text-white px-6 py-2">This device is out of storage. Changes will be lost if the page is closed.</p>}
+      {team === 'register' ? <Register cases={db.cases} open={id => { setTeam('tech'); open(id); }} /> : team === 'lead' ? (current ?
+        <main className="p-3"><Button variant="ghost" size="sm" className="px-0" onClick={() => setSel(null)}>Back to all calls</Button>
+          <CaseView key={current.id + current.stage + team} c={current} team="lead" split cases={db.cases} openSheet={() => setSheet(true)} /></main> :
+        <TeamLead cases={db.cases} status={leadStatus} setStatus={setLeadStatus} team={leadTeam} setTeam={setLeadTeam} member={leadMember} setMember={setLeadMember} assign={assign} query={query} setQuery={setQuery} openCall={open} reset={reset} />) : (() => {
+        const kb = team === 'tech';
+        const detail = current || creating;
+        return <div className={cx('p-3 grid gap-3 items-start', kb ? 'md:grid-cols-[240px_minmax(0,1fr)] xl:grid-cols-[260px_minmax(0,1fr)_360px]' : 'md:grid-cols-[260px_minmax(0,1fr)]')}>
+          <aside className={cx('min-w-0', 'md:sticky md:top-2 md:h-[calc(100vh-70px)] md:overflow-auto md:bg-white md:border-2 md:border-ink md:p-2', detail && 'hidden md:block')}>
+            <div className="flex flex-col gap-2 mb-2">
+              {kb && <Button variant="accent" size="sm" onClick={startCall}>New tech call</Button>}
+              <input type="search" aria-label="Search all calls" placeholder="Search name, ref, postcode" className={cx(fieldCls, 'min-h-[36px] text-sm')} value={query} onChange={e => setQuery(e.target.value)} />
+              <p className="text-sm font-bold self-center whitespace-nowrap">{q ? `${list.length} found` : `${list.length} waiting, oldest first`}</p>
+            </div>
+            <ul className="border-t-2 border-ink">{list.map(c => <li key={c.id}><button type="button" onClick={() => { open(c.id); setNotice(''); }} aria-current={sel === c.id || undefined} className={cx('w-full flex text-left border-b border-line', sel === c.id ? 'bg-ink text-paper' : 'bg-white hover:bg-paper')}>
+              <span className={cx('w-9 shrink-0 flex items-center justify-center text-sm font-bold', THEME[stageOf(c).team || 'register'].fill, THEME[stageOf(c).team || 'register'].on)} title="Days open">{daysBetween(c.raised, today())}d</span>
+              <span className="px-2 py-1 min-w-0 flex-1">
+                <b className="block text-sm truncate">{c.name}</b>
+                <span className="block text-xs truncate">{c.model} · {c.issue}</span>
+                <span className="block text-xs truncate font-bold">{c.stage === 'dates' && partsBlocked(c) ? 'Waiting for stock' : stageOf(c).label}{c.partsStatus === 'hold' ? ' · On hold' : ''}{c.stage === 'visit' ? ` · ${scDate(c) === today() ? 'Today' : fmt(scDate(c))}` : ''}{c.assignee ? ` · ${c.assignee}` : ''}{c.parent ? ' · Repeat' : ''}</span>
+              </span>
+            </button></li>)}</ul>
+            {!list.length && <p className="py-2 text-sm">{q ? 'No call matches that search.' : 'Nothing waiting for your team.'}</p>}
+            <Button variant="ghost" size="sm" className="mt-2 px-0" onClick={reset}>Reset sample data</Button>
+          </aside>
+          <main className={cx('min-w-0', !detail && 'hidden md:block')}>
+            {detail && <Button variant="ghost" size="sm" className={"px-0 md:hidden"} onClick={() => { setSel(null); setCreating(false); setContext(null); }}>Back to list</Button>}
+            {creating ? <NewCall key={callNo} cases={db.cases} onContext={setContext} onCancel={() => { setCreating(false); setContext(null); }} onSave={create} onHandover={handover} /> :
+             current ? <CaseView key={current.id + current.stage + team} c={current} team={team} split={!kb} cases={db.cases} act={act} saveDraft={k => patch(current.id, { draft: k })} submit={submit} openSheet={() => setSheet(true)} /> :
+             <Overview cases={db.cases} go={switchTeam} openCall={open} />}
+          </main>
+          {kb && <>
+            <aside aria-label="Knowledge base" className={cx(faqOpen ? 'fixed inset-y-0 right-0 z-10 w-[min(380px,100%)] overflow-auto bg-paper p-2 border-l-4 border-ink' : 'hidden', 'xl:block xl:w-auto xl:border-0 xl:p-0 xl:sticky xl:top-2 xl:h-[calc(100vh-70px)]', 'overflow-auto')}>
+              {faqOpen && <Button size="sm" className={"mb-2 xl:hidden"} onClick={() => setFaqOpen(false)}>Close FAQ</Button>}
+              <Knowledge context={creating ? context : current ? { issue: current.issue, product: current.product } : null} />
+            </aside>
+            {!faqOpen && <button type="button" onClick={() => setFaqOpen(true)} className={"xl:hidden fixed bottom-4 right-4 z-10 min-h-[48px] px-5 bg-ink text-paper font-bold border-2 border-paper"}>FAQ</button>}
+          </>}
+        </div>;
+      })()}
+    </div>
+    {sheet && current?.check && <Sheet c={current} onClose={() => setSheet(false)} />}
+  </>;
+}
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
