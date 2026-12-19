@@ -108,6 +108,8 @@ const iso = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOStri
 const today = () => iso(new Date());
 const addDays = n => { const d = new Date(); d.setDate(d.getDate() + n); return iso(d); };
 const fmt = s => s ? s.split('-').reverse().join('/') : '';
+// Ticket ID shown everywhere: SC001, SC002 and so on.
+const ticket = id => 'SC' + String(id).padStart(3, '0');
 const daysBetween = (a, b) => Math.round((new Date(b) - new Date(a)) / 86400000);
 function age(from, to) {
   const a = new Date(from), b = new Date(to);
@@ -266,7 +268,7 @@ const stepsFor = (issue, product) => issue === 'Hot Water' ? { steps: HOT_WATER_
 
 function CustomerRecord({ cust, cases }) {
   const raised = cases.filter(c => c.custRef === cust.custRef).map(c => ({
-    date: scDate(c) || c.raised, issue: c.issue, ref: '#' + c.id,
+    date: scDate(c) || c.raised, issue: c.issue, ref: ticket(c.id),
     notes: c.check ? c.check.faultText : c.stage === 'closed' ? c.fault : `Open: ${stageOf(c).label}`,
     fitter: c.visits.map(v => v.fitter).join(', ') || (c.stage === 'closed' ? 'Phone' : 'Not assigned'),
   }));
@@ -361,7 +363,7 @@ function NewCall({ live, cases, onCancel, onSave, onHandover, onContext }) {
 
     {step === 2 && <div className="space-y-6">
       {(status === 'Frozen' || status === 'Cancelled') && <p role="alert" className={cx('p-3 font-bold', status === 'Frozen' ? 'bg-yellow' : 'bg-red text-white')}>Account {status.toLowerCase()}. Do not diagnose. Pass the caller to Customer Care.</p>}
-      {open && <p className="border-l-4 border-red pl-3 font-bold">Call #{open.id} is already open for this customer: {stageOf(open).label}.</p>}
+      {open && <p className="border-l-4 border-red pl-3 font-bold">Call {ticket(open.id)} is already open for this customer: {stageOf(open).label}.</p>}
       <CustomerRecord cust={cust} cases={cases} />
       {isBarred(cust) ? <div className="space-y-3">
         <Field label="Why is the customer calling?"><Textarea value={handover} onChange={setHandover} /></Field>
@@ -464,7 +466,7 @@ function SecondVisit({ c, act }) {
 }
 function TriageAction({ c, act }) {
   const [needed, setNeeded] = useState(c.needed), [parts, setParts] = useState(c.parts), [fault, setFault] = useState(c.fault), [chargeable, setCh] = useState(c.chargeable), [qty, setQty] = useState(c.qty || {});
-  return <div className="space-y-4"><p>Re-raised automatically from #{c.parent}. Check the details before it goes to Installations.</p>
+  return <div className="space-y-4"><p>Re-raised automatically from {ticket(c.parent)}. Check the details before it goes to Installations.</p>
     <Field label="What needs doing"><Textarea value={fault} onChange={setFault} /></Field>
     <Choice label="Who is needed" options={['Electrical','Plumbing','Both']} value={needed} onChange={setNeeded} />
     <Choice label="Chargeable" options={CHARGEABLE} value={chargeable} onChange={setCh} />
@@ -589,7 +591,7 @@ function Sheet({ c, onClose }) {
   return <div id="sheet" role="dialog" aria-modal="true" aria-label="Service call checklist" className="fixed inset-0 z-20 overflow-auto bg-ink/70 p-4">
     <div className="max-w-3xl mx-auto bg-white p-8">
       <div className="no-print flex justify-end gap-3 mb-4"><Button variant="outline" size="sm" onClick={() => print()}>Print or save PDF</Button><Button size="sm" onClick={onClose}>Close</Button></div>
-      <header className="bg-red text-white p-5 flex justify-between items-end"><div><p className="text-sm">Fischer Future Heat UK</p><h2 className="text-2xl font-bold">Service Call Checklist</h2></div><b>{c.id}</b></header>
+      <header className="bg-red text-white p-5 flex justify-between items-end"><div><p className="text-sm">Fischer Future Heat UK</p><h2 className="text-2xl font-bold">Service Call Checklist</h2></div><b>{ticket(c.id)}</b></header>
       <Section title="Job"><Facts rows={[['Customer', c.name], ['CustRef', c.custRef], ['Address', `${c.address || ''} ${c.postcode}`], ['Fitter', c.visits.map(v => v.fitter).join(', ')], ['Visit date', fmt(scDate(c))], ['Product', c.model]]} /></Section>
       <Section title="Findings"><Facts rows={[['Type of work', k.workType], ['Reason', k.reason], ['Fault found', k.faultFound], ['Fault category', k.faultCategory], ['As on job sheet', k.asDescribed], ['Work carried out', k.work.join(', ')], ['Parts used', partList(k.partsUsed, k.usedQty) || 'None'], ['Parts charged', k.chargedParts], ['Outcome', k.outcome], ['Root cause', k.rootCause], ['Responsibility', k.responsibility], ['Avoidable', k.avoidable]]} />
         <p className="mt-4"><b>Fault:</b> {k.faultText}</p>{k.comments && <p><b>Comments:</b> {k.comments}</p>}</Section>
@@ -625,7 +627,7 @@ function Overview({ cases, tabs, go, openCall }) {
       <span className="font-bold text-sm">{label}</span></button>)}</div>
     <h3 className="font-bold mt-4 mb-1">All open calls</h3>
     <div className="overflow-x-auto bg-white border-2 border-ink"><table className="w-full text-left text-sm"><thead><tr className="border-b-2 border-ink">{['Call','Customer','Product','Issue','Stage','Days'].map(h => <th key={h} className="px-2 py-1">{h}</th>)}</tr></thead>
-      <tbody>{[...open].sort((a, b) => a.raised.localeCompare(b.raised)).map(c => <tr key={c.id} className="border-b border-line"><td className="px-2"><button type="button" className="underline font-bold min-h-[36px]" onClick={() => openCall(c.id)}>#{c.id}</button></td><td className="px-2">{c.name}</td><td className="px-2">{c.model}</td><td className="px-2">{c.issue}</td><td className="px-2">{stageOf(c).label}</td><td className="px-2">{daysBetween(c.raised, today())}</td></tr>)}</tbody></table></div>
+      <tbody>{[...open].sort((a, b) => a.raised.localeCompare(b.raised)).map(c => <tr key={c.id} className="border-b border-line"><td className="px-2"><button type="button" className="underline font-bold min-h-[36px]" onClick={() => openCall(c.id)}>{ticket(c.id)}</button></td><td className="px-2">{c.name}</td><td className="px-2">{c.model}</td><td className="px-2">{c.issue}</td><td className="px-2">{stageOf(c).label}</td><td className="px-2">{daysBetween(c.raised, today())}</td></tr>)}</tbody></table></div>
   </div>;
 }
 function CaseView({ onProcure, c, team, split, cases, act, saveDraft, submit, openSheet }) {
@@ -644,7 +646,7 @@ function CaseView({ onProcure, c, team, split, cases, act, saveDraft, submit, op
     else { const A = { triage: TriageAction, dates: DatesAction, confirm: ConfirmAction, rca: RcaAction }[c.stage]; body = <A c={c} act={act} />; }
   }
   return <article>
-    <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1"><h2 className="text-2xl font-bold tracking-tight">{c.name}</h2>{c.assignee && <Badge tone="blue">{c.assignee}</Badge>}<span className="text-mute">#{c.id} · {c.custRef}</span>{held && <Badge tone="red">Parts on hold</Badge>}{c.parent && <Badge tone="yellow">Repeat of #{c.parent}</Badge>}</div>
+    <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1"><h2 className="text-2xl font-bold tracking-tight">{c.name}</h2>{c.assignee && <Badge tone="blue">{c.assignee}</Badge>}<span className="text-mute">{ticket(c.id)} · {c.custRef}</span>{held && <Badge tone="red">Parts on hold</Badge>}{c.parent && <Badge tone="yellow">Repeat of {ticket(c.parent)}</Badge>}</div>
     {c.stage !== 'care' && !c.handover && <Rail c={c} />}
     {onProcure && ['dates','confirm'].includes(c.stage) && ['check','hold'].includes(c.partsStatus) && !c.partsDate && <div className="mt-3"><Procure parts={c.parts} qty={c.qty} requested={c.partsStatus === 'hold'} onProcure={onProcure} /></div>}
     <div className={cx(split && 'xl:grid xl:grid-cols-2 xl:gap-4 xl:items-start')}><div>
@@ -657,11 +659,11 @@ function CaseView({ onProcure, c, team, split, cases, act, saveDraft, submit, op
       <p className="text-lg mb-4 max-w-2xl">{c.fault}</p>
       <Facts rows={[['Product', c.model], ['Issue', c.issue], ['Needed', c.needed], ['Required', c.remedy || 'Not set'], ['Chargeable', c.chargeable], ['Parts expected', partList(c.parts, c.qty) || 'None'], ['Phone', c.phone], ['Address', `${c.address || ''} ${c.postcode}`], ['Installed', fmt(c.installDate)], ['Visit', c.visits.length ? c.visits.map(v => `${fmt(v.date)} ${v.window || ''} ${v.fitter}`).join(', ') : 'Not booked'], ['Access notes', c.access || 'None']]} />
       {c.calls?.length > 0 && <div className="mt-5"><h4 className="font-bold mb-1">Customer calls</h4><ul className="text-sm border-t-2 border-ink">{[...c.calls].reverse().map((x, i) => <li key={i} className="flex flex-wrap gap-x-4 py-1 border-b border-line"><span className="text-mute">{fmt(x.date)} {x.time}</span><b>{x.outcome}</b><span>{x.note}</span></li>)}</ul></div>}
-      {c.diagnosis?.length > 0 && <details className="mt-4"><summary className="cursor-pointer font-bold">Phone diagnosis ({c.diagnosis.length} steps)</summary><ul className="mt-2 text-sm">{c.diagnosis.map(d => <li key={d} className="py-1 border-b border-line">{d}</li>)}</ul></details>}
+      {team !== 'installs' && c.diagnosis?.length > 0 && <details className="mt-4"><summary className="cursor-pointer font-bold">Phone diagnosis ({c.diagnosis.length} steps)</summary><ul className="mt-2 text-sm">{c.diagnosis.map(d => <li key={d} className="py-1 border-b border-line">{d}</li>)}</ul></details>}
     </Section>}
     {(team === 'tech' || team === 'lead') && CUSTOMERS.some(x => x.custRef === c.custRef) && <Section title="Customer record"><details><summary className="cursor-pointer font-bold">Orders, products and previous calls</summary><div className="mt-4"><CustomerRecord cust={CUSTOMERS.find(x => x.custRef === c.custRef)} cases={cases} /></div></details></Section>}
-    {c.check && <Section title="Customer documents"><Button variant="outline" onClick={openSheet}>Service Call Checklist {c.id}</Button></Section>}
-    <Section title="History"><ul className="text-sm">{[...c.history].reverse().map((h, i) => <li key={i} className="flex gap-4 py-1 border-b border-line"><span className="text-mute w-24 shrink-0">{fmt(h.date)}</span>{h.text}</li>)}</ul>{!c.history.length && <p className="text-sm text-mute">No activity yet.</p>}</Section>
+    {team !== 'installs' && c.check && <Section title="Customer documents"><Button variant="outline" onClick={openSheet}>Service Call Checklist {ticket(c.id)}</Button></Section>}
+    {team !== 'installs' && <Section title="History"><ul className="text-sm">{[...c.history].reverse().map((h, i) => <li key={i} className="flex gap-4 py-1 border-b border-line"><span className="text-mute w-24 shrink-0">{fmt(h.date)}</span>{h.text}</li>)}</ul>{!c.history.length && <p className="text-sm text-mute">No activity yet.</p>}</Section>}
     </div></div>
   </article>;
 }
@@ -686,7 +688,7 @@ function Register({ cases, open }) {
     <div className="flex flex-wrap justify-between items-end gap-4 border-b-2 border-ink pb-4"><h2 className="text-3xl font-bold tracking-tight">RCA register</h2><Button variant="outline" disabled={!done.length} onClick={() => exportCsv(done.map(registerRow))}>Export CSV</Button></div>
     {!done.length ? <p className="py-8">No reviewed calls yet. Calls appear here once Tech Support confirms the root cause.</p> :
     <div className="overflow-x-auto"><table className="w-full text-left"><thead><tr className="border-b border-ink">{['Call','S/C date','Customer','Model','Cause','Charged','Paid by'].map(h => <th key={h} className="py-2 pr-4 text-sm">{h}</th>)}</tr></thead>
-      <tbody>{done.map(c => <tr key={c.id} className="border-b border-line"><td className="py-2 pr-4"><button type="button" className="underline font-bold min-h-[36px]" onClick={() => open(c.id)}>#{c.id}</button></td><td className="pr-4">{fmt(scDate(c))}</td><td className="pr-4">{c.name}</td><td className="pr-4">{c.model}</td><td className="pr-4">{c.rca.cause}</td><td className="pr-4">{c.rca.charged}</td><td>{c.rca.payer}</td></tr>)}</tbody></table></div>}
+      <tbody>{done.map(c => <tr key={c.id} className="border-b border-line"><td className="py-2 pr-4"><button type="button" className="underline font-bold min-h-[36px]" onClick={() => open(c.id)}>{ticket(c.id)}</button></td><td className="pr-4">{fmt(scDate(c))}</td><td className="pr-4">{c.name}</td><td className="pr-4">{c.model}</td><td className="pr-4">{c.rca.cause}</td><td className="pr-4">{c.rca.charged}</td><td>{c.rca.payer}</td></tr>)}</tbody></table></div>}
   </main>;
 }
 
@@ -709,11 +711,11 @@ const teamName = id => TEAMS.find(t => t[0] === id)?.[1];
 function TeamLead({ members, live, cases, status, setStatus, team, setTeam, member, setMember, assign, query, setQuery, openCall, reset }) {
   const q = query.trim().toLowerCase();
   const inStatus = cases.filter(c => status === 'All' || statusOf(c) === status);
-  const rows = inStatus.filter(c => (team === 'All' || handlerOf(c) === team) && (member === 'All' || (c.assignee || 'Unassigned') === member) && (!q || [c.id, c.name, c.custRef, c.postcode, c.model, c.issue, c.assignee].join(' ').toLowerCase().includes(q)))
+  const rows = inStatus.filter(c => (team === 'All' || handlerOf(c) === team) && (member === 'All' || (c.assignee || 'Unassigned') === member) && (!q || [c.id, ticket(c.id), c.name, c.custRef, c.postcode, c.model, c.issue, c.assignee].join(' ').toLowerCase().includes(q)))
     .sort((a, b) => (a.stage === 'closed') - (b.stage === 'closed') || a.raised.localeCompare(b.raised) || a.id - b.id);
   const note = c => [c.stage === 'dates' && partsBlocked(c) ? 'Waiting for stock' : stageOf(c).label,
     c.partsStatus === 'hold' && c.stage !== 'closed' && (c.partsDate ? `Parts due ${fmt(c.partsDate)}` : 'No delivery date'),
-    c.stage === 'visit' && `Visit ${fmt(scDate(c))}`, c.parent && `Repeat of #${c.parent}`].filter(Boolean).join(' · ');
+    c.stage === 'visit' && `Visit ${fmt(scDate(c))}`, c.parent && `Repeat of ${ticket(c.parent)}`].filter(Boolean).join(' · ');
   return <main className="p-3 space-y-3">
     <div className="grid grid-cols-2 sm:grid-cols-5 gap-2" role="group" aria-label="Filter by status">{STATUSES.map(([id, hint]) => <button type="button" key={id} aria-pressed={status === id} onClick={() => setStatus(id)} className={cx('text-left border-2 border-ink px-3 py-2', status === id ? 'bg-ink text-paper' : 'bg-white hover:bg-paper')}>
       <span className="block text-2xl font-bold leading-none">{id === 'All' ? cases.length : cases.filter(c => statusOf(c) === id).length}</span><span className="block text-sm font-bold">{id}</span><span className="block text-xs">{hint}</span></button>)}</div>
@@ -726,11 +728,11 @@ function TeamLead({ members, live, cases, status, setStatus, team, setTeam, memb
       <input type="search" aria-label="Search all calls" placeholder="Search name, ref, postcode, product" className={cx(fieldCls, 'min-h-[36px] text-sm max-w-xs')} value={query} onChange={e => setQuery(e.target.value)} /></div>
     <div className="overflow-x-auto bg-white border-2 border-ink"><table className="w-full text-left text-sm"><thead><tr className="border-b-2 border-ink">{['Call','Customer','Product','Issue','Status','Assigned to','With team','Stage','Raised','Days'].map(h => <th key={h} className="px-2 py-1">{h}</th>)}</tr></thead>
       <tbody>{rows.map(c => { const h = handlerOf(c); return <tr key={c.id} className="border-b border-line">
-        <td className="px-2"><button type="button" className="underline font-bold min-h-[36px]" onClick={() => openCall(c.id)}>#{c.id}</button></td>
+        <td className="px-2"><button type="button" className="underline font-bold min-h-[36px]" onClick={() => openCall(c.id)}>{ticket(c.id)}</button></td>
         <td className="px-2">{c.name}<span className="block text-xs text-mute">{c.postcode}</span></td><td className="px-2">{c.model}</td><td className="px-2">{c.issue}</td>
         <td className="px-2"><Badge tone={{ New: 'yellow', Open: 'plain', RCA: 'red', Resolved: 'blue' }[statusOf(c)]}>{statusOf(c)}</Badge></td>
         <td className="px-2">{c.stage === 'closed' ? c.assignee || <span className="text-mute">Unassigned</span> :
-          <select aria-label={'Assign call ' + c.id} className={cx('min-h-[36px] border px-1', c.assignee ? 'bg-white border-line' : 'bg-yellow border-ink font-bold')} value={c.assignee || ''} onChange={e => assign(c.id, e.target.value)}>
+          <select aria-label={'Assign call ' + ticket(c.id)} className={cx('min-h-[36px] border px-1', c.assignee ? 'bg-white border-line' : 'bg-yellow border-ink font-bold')} value={c.assignee || ''} onChange={e => assign(c.id, e.target.value)}>
             <option value="">Unassigned</option>{members.map(m => <option key={m}>{m}</option>)}</select>}</td>
         <td className="px-2 whitespace-nowrap">{h ? <span className="flex items-center gap-2 font-bold"><Shape team={h} size={12} />{teamName(h)}</span> : <span className="text-mute">None</span>}</td>
         <td className="px-2">{note(c)}</td><td className="px-2">{fmt(c.raised)}</td><td className="px-2">{daysBetween(c.raised, c.closed || today())}</td></tr>; })}</tbody></table>
@@ -998,20 +1000,20 @@ function App({ user }) {
 
   const queue = queueFor(team, db.cases);
   const q = query.trim().toLowerCase();
-  const list = q ? db.cases.filter(c => [c.id, c.name, c.custRef, c.postcode].join(' ').toLowerCase().includes(q)) : team === 'lead' ? db.cases.filter(c => c.stage !== 'closed').sort((a, b) => a.raised.localeCompare(b.raised) || a.id - b.id) : queue;
+  const list = q ? db.cases.filter(c => [c.id, ticket(c.id), c.name, c.custRef, c.postcode].join(' ').toLowerCase().includes(q)) : team === 'lead' ? db.cases.filter(c => c.stage !== 'closed').sort((a, b) => a.raised.localeCompare(b.raised) || a.id - b.id) : queue;
   const current = db.cases.find(c => c.id === sel);
   const patch = (id, changes, text) => setDb(d => ({ ...d, cases: d.cases.map(c => c.id === id ? { ...c, ...changes, history: text ? [...c.history, { date: today(), text }] : c.history } : c) }));
   const assign = (id, name) => live ? send(async () => {
     const who = team_.find(m => m.name === name);
     await saveCall({ field_458: who ? [who.id] : [] }, db.cases.find(c => c.id === id).rec);
-    await refresh(); setNotice(`#${id}: ${name ? 'assigned to ' + name : 'unassigned'}.`);
+    await refresh(); setNotice(`${ticket(id)}: ${name ? 'assigned to ' + name : 'unassigned'}.`);
   }) : patch(id, { assignee: name || undefined }, name ? `Assigned to ${name} by ${user?.name || TEAM_LEAD}` : 'Unassigned');
   const open = id => { setSel(id); setCreating(false); scrollTo(0, 0); };
   const change = (c, changes, text) => {
-    if (!live) { patch(c.id, changes, text); return setNotice(`#${c.id}: ${text}.`); }
+    if (!live) { patch(c.id, changes, text); return setNotice(`${ticket(c.id)}: ${text}.`); }
     return send(async () => {
       try { await updateCall(c, changes, text, user.name); } finally { await refresh(); }
-      setNotice(`#${c.id}: ${text}.`);
+      setNotice(`${ticket(c.id)}: ${text}.`);
     });
   };
   const act = (changes, text) => change(current, changes, text);
@@ -1025,14 +1027,14 @@ function App({ user }) {
     const made = await saveCall(values);
     await refresh();
     const id = Number(made.field_250_raw ?? made.record?.field_250_raw);
-    setCreating(false); setSel(id || null); setNotice(`#${id}: ${what}.`); scrollTo(0, 0);
+    setCreating(false); setSel(id || null); setNotice(`${ticket(id)}: ${what}.`); scrollTo(0, 0);
   });
   const create = (f, diagnosis, resolved) => {
     if (live) return saveNew(newCallValues(f, diagnosis, resolved), resolved ? 'resolved on the phone' : 'saved and sent for dates');
     const id = db.next, text = resolved ? 'Resolved on the phone. No visit needed' : 'Date and installer requested from Installations' + (f.procure ? '. Warehouse asked to procure parts' : '');
     const c = { ...base(f), id, raised: today(), diagnosis, stage: resolved ? 'closed' : 'dates', closed: resolved ? today() : undefined, partsStatus: resolved || !f.parts.length ? 'none' : f.procure ? 'hold' : 'check', holdDate: f.procure ? today() : undefined, history: [{ date: today(), text }] };
     setDb(d => ({ next: d.next + 1, cases: [...d.cases, c] }));
-    open(id); setNotice(`#${id}: ${text}.`);
+    open(id); setNotice(`${ticket(id)}: ${text}.`);
   };
   const handover = (cust, reason) => {
     if (live) return saveNew({ field_401: [cust.id], field_252: 'Tech Support', field_253: 'With Customer Care', field_255: reason }, 'passed to Customer Care');
@@ -1041,7 +1043,7 @@ function App({ user }) {
       model: `Account ${cust.status.toLowerCase()}`, issue: 'Passed from Tech Support', fault: reason, parts: [], qty: {}, calls: [], visits: [], proposed: [], partsStatus: 'none',
       raised: today(), stage: 'care', history: [{ date: today(), text: 'Passed to Customer Care' }] };
     setDb(d => ({ next: d.next + 1, cases: [...d.cases, c] }));
-    setCreating(false); setNotice(`#${id}: ${cust.name} passed to Customer Care.`); scrollTo(0, 0);
+    setCreating(false); setNotice(`${ticket(id)}: ${cust.name} passed to Customer Care.`); scrollTo(0, 0);
   };
   const submit = k => {
     const c = current, rebook = k.outcome !== 'Fully Operational';
@@ -1049,10 +1051,10 @@ function App({ user }) {
       let next = d.next;
       const history = [...c.history, { date: today(), text: `Checklist submitted: ${k.outcome}. Saved to customer documents` }];
       const cases = d.cases.map(x => x.id === c.id ? { ...x, check: k, draft: undefined, stage: 'rca', history } : x);
-      if (rebook) { cases.push({ ...c, assignee: undefined, id: next, parent: c.id, raised: today(), stage: 'triage', fault: `${k.outcome}. ${k.faultText}`, parts: [], qty: {}, calls: [], partsStatus: 'check', visits: [], proposed: [], rejected: undefined, declineReason: undefined, agreed: undefined, check: undefined, draft: undefined, holdDate: undefined, releaseDate: undefined, partsDate: undefined, history: [{ date: today(), text: `Re-raised from #${c.id}` }] }); next++; }
+      if (rebook) { cases.push({ ...c, assignee: undefined, id: next, parent: c.id, raised: today(), stage: 'triage', fault: `${k.outcome}. ${k.faultText}`, parts: [], qty: {}, calls: [], partsStatus: 'check', visits: [], proposed: [], rejected: undefined, declineReason: undefined, agreed: undefined, check: undefined, draft: undefined, holdDate: undefined, releaseDate: undefined, partsDate: undefined, history: [{ date: today(), text: `Re-raised from ${ticket(c.id)}` }] }); next++; }
       return { next, cases };
     });
-    setNotice(`#${c.id}: checklist submitted.` + (rebook ? ` New ticket #${db.next} raised with Tech Support.` : ''));
+    setNotice(`${ticket(c.id)}: checklist submitted.` + (rebook ? ` New ticket ${ticket(db.next)} raised with Tech Support.` : ''));
     setSel(null); scrollTo(0, 0);
   };
   const reset = () => { if (confirm('Replace all calls on this device with the sample data?')) { setDb(seed()); setSel(null); setCreating(false); setNotice(''); } };
@@ -1084,7 +1086,7 @@ function App({ user }) {
             <ul className="border-t-2 border-ink">{list.map(c => <li key={c.id}><button type="button" onClick={() => { open(c.id); setNotice(''); }} aria-current={sel === c.id || undefined} className={cx('w-full flex text-left border-b border-line', sel === c.id ? 'bg-ink text-paper' : 'bg-white hover:bg-paper')}>
               <span className={cx('w-9 shrink-0 flex items-center justify-center text-sm font-bold', THEME[stageOf(c).team || 'register'].fill, THEME[stageOf(c).team || 'register'].on)} title="Days open">{daysBetween(c.raised, today())}d</span>
               <span className="px-2 py-1 min-w-0 flex-1">
-                <b className="block text-sm truncate">{c.name}</b>
+                <b className="block text-sm truncate">{ticket(c.id)} · {c.name}</b>
                 <span className="block text-xs truncate">{c.model} · {c.issue}</span>
                 <span className="block text-xs truncate font-bold">{c.stage === 'dates' && partsBlocked(c) ? 'Waiting for stock' : stageOf(c).label}{c.partsStatus === 'hold' ? ' · On hold' : ''}{c.stage === 'visit' ? ` · ${scDate(c) === today() ? 'Today' : fmt(scDate(c))}` : ''}{c.assignee ? ` · ${c.assignee}` : ''}{c.parent ? ' · Repeat' : ''}</span>
               </span>
