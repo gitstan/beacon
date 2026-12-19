@@ -630,7 +630,42 @@ function Overview({ cases, tabs, go, openCall }) {
       <tbody>{[...open].sort((a, b) => a.raised.localeCompare(b.raised)).map(c => <tr key={c.id} className="border-b border-line"><td className="px-2"><button type="button" className="underline font-bold min-h-[36px]" onClick={() => openCall(c.id)}>{ticket(c.id)}</button></td><td className="px-2">{c.name}</td><td className="px-2">{c.model}</td><td className="px-2">{c.issue}</td><td className="px-2">{stageOf(c).label}</td><td className="px-2">{daysBetween(c.raised, today())}</td></tr>)}</tbody></table></div>
   </div>;
 }
-function CaseView({ onProcure, c, team, split, cases, act, saveDraft, submit, openSheet }) {
+// A ticket can be amended until the day before the first visit.
+const canAmend = c => ['triage', 'dates', 'confirm', 'visit'].includes(c.stage) && !c.handover && (!c.visits.length || today() < c.visits[0].date);
+function Amend({ c, onSave }) {
+  const [open, setOpen] = useState(false);
+  const start = () => ({ fault: c.fault, needed: c.needed, remedy: c.remedy || (c.parts.length ? 'Parts required' : 'Remedial work only'), parts: c.parts, qty: c.qty || {}, chargeable: c.chargeable, access: c.access || '' });
+  const [f, setF] = useState(start);
+  const set = k => v => setF(x => ({ ...x, [k]: v }));
+  if (!open) return <Button variant="outline" size="sm" className="mt-3" onClick={() => { setF(start()); setOpen(true); }}>Amend ticket</Button>;
+  const parts = f.remedy === 'Product replacement' ? [`Replacement ${c.model}`] : f.remedy === 'Parts required' ? f.parts : [];
+  const qtyOf = (list, qty = {}) => JSON.stringify(list.map(n => [n, Number(qty[n]) || 1]).sort());
+  const partsChanged = qtyOf(parts, f.qty) !== qtyOf(c.parts, c.qty);
+  const before = start();
+  const changed = [f.fault.trim() !== c.fault && 'notes', f.needed !== before.needed && 'who is needed', f.remedy !== before.remedy && 'what is required', partsChanged && 'parts', f.chargeable !== before.chargeable && 'charge', f.access !== before.access && 'access notes'].filter(Boolean);
+  const short = partsChanged && shortParts(parts, f.qty).length > 0;
+  const unbook = short && (c.visits.length > 0 || c.proposed.length > 0);
+  const save = () => {
+    const changes = { fault: f.fault.trim(), needed: f.needed, remedy: f.remedy, chargeable: f.chargeable, access: f.access, parts, qty: f.qty };
+    if (partsChanged) Object.assign(changes, { partsStatus: parts.length ? 'check' : 'none', partsDate: undefined, holdDate: undefined, releaseDate: undefined });
+    if (unbook) Object.assign(changes, { stage: 'dates', visits: [], proposed: [], agreed: undefined });
+    onSave(changes, `Ticket amended: ${changed.join(', ')}` + (unbook ? '. Dates removed, parts not in stock' : ''));
+    setOpen(false);
+  };
+  return <section className="mt-3 border-2 border-ink bg-white p-4 space-y-4">
+    <h3 className="font-bold text-lg">Amend ticket {ticket(c.id)}</h3>
+    <Field label="Diagnostic notes"><Textarea value={f.fault} onChange={set('fault')} /></Field>
+    <Choice label="Who is needed?" options={['Electrical','Plumbing','Both']} value={f.needed} onChange={set('needed')} />
+    <Choice label="What is required?" options={['Parts required','Product replacement','Remedial work only']} value={f.remedy} onChange={set('remedy')} />
+    {f.remedy === 'Parts required' && <PartsPicker value={f.parts} onChange={set('parts')} qty={f.qty} onQty={set('qty')} />}
+    <Choice label="Chargeable" options={CHARGEABLE} value={f.chargeable} onChange={set('chargeable')} />
+    <Field label="Access notes for the fitter"><Textarea value={f.access} onChange={set('access')} /></Field>
+    {unbook && <p role="alert" className="border-l-4 border-red pl-3 font-bold">These parts are not in stock. Saving removes the offered or booked date and sends the call back to Installations.</p>}
+    <div className="flex flex-wrap gap-3"><Button variant="accent" disabled={!changed.length || !f.fault.trim() || (f.remedy === 'Parts required' && !parts.length)} onClick={save}>Save changes</Button><Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button></div>
+  </section>;
+}
+
+function CaseView({ onAmend, onProcure, c, team, split, cases, act, saveDraft, submit, openSheet }) {
   const s = stageOf(c);
   let title = s.label, body = null;
   const held = c.partsStatus === 'hold';
@@ -648,6 +683,7 @@ function CaseView({ onProcure, c, team, split, cases, act, saveDraft, submit, op
   return <article>
     <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1"><h2 className="text-2xl font-bold tracking-tight">{c.name}</h2>{c.assignee && <Badge tone="blue">{c.assignee}</Badge>}<span className="text-mute">{ticket(c.id)} · {c.custRef}</span>{held && <Badge tone="red">Parts on hold</Badge>}{c.parent && <Badge tone="yellow">Repeat of {ticket(c.parent)}</Badge>}</div>
     {c.stage !== 'care' && !c.handover && <Rail c={c} />}
+    {onAmend && (team === 'tech' || team === 'lead') && canAmend(c) && <Amend c={c} onSave={onAmend} />}
     {onProcure && ['dates','confirm'].includes(c.stage) && ['check','hold'].includes(c.partsStatus) && !c.partsDate && <div className="mt-3"><Procure parts={c.parts} qty={c.qty} requested={c.partsStatus === 'hold'} onProcure={onProcure} /></div>}
     <div className={cx(split && 'xl:grid xl:grid-cols-2 xl:gap-4 xl:items-start')}><div>
     <section className="mt-3 border-2 border-ink bg-white">
@@ -901,7 +937,8 @@ async function findCustomers(postcode) {
 }
 
 // Bookings, parts, call log and history travel together in one Knack field (Booking Data).
-const BOOKING = ['parts', 'qty', 'partsStatus', 'partsDate', 'holdDate', 'releaseDate', 'proposed', 'visits', 'calls', 'access', 'agreed', 'rejected', 'declineReason', 'history'];
+const BOOKING = ['fault', 'needed', 'remedy', 'chargeable', 'parts', 'qty', 'partsStatus', 'partsDate', 'holdDate', 'releaseDate', 'proposed', 'visits', 'calls', 'access', 'agreed', 'rejected', 'declineReason', 'history'];
+const composeNotes = (fault, diagnosis = [], parts = [], qty = {}) => [fault, diagnosis.length ? `Phone diagnosis:\n${diagnosis.join('\n')}` : '', parts.length ? `Parts: ${parts.map(n => `${n} x${qty[n] || 1}`).join('; ')}` : ''].filter(Boolean).join('\n\n');
 const PARTS_STATUS = { check: 'To check', allocated: 'Allocated', none: 'Not needed', hold: 'On hold' };
 const pack = data => encodeURIComponent(JSON.stringify(data));
 const unpack = raw => { try { return JSON.parse(decodeURIComponent(raw || '')) || {}; } catch { return {}; } };
@@ -914,6 +951,7 @@ async function updateCall(c, changes, text, who) {
   BOOKING.forEach(k => { if (k in changes) data[k] = changes[k]; });
   data.history = [...(data.history || []), { date: today(), text: `${text} (${who})` }];
   await saveCall({
+    ...('fault' in changes && { field_255: composeNotes(changes.fault, c.diagnosis, changes.parts, changes.qty), field_256: changes.remedy, field_257: changes.needed, field_258: changes.chargeable }),
     field_483: pack(data), field_253: changes.stage && STAGES.find(x => x.id === changes.stage).label,
     field_259: PARTS_STATUS[changes.partsStatus], field_263: changes.access,
   }, c.rec);
@@ -1097,7 +1135,7 @@ function App({ user }) {
           <main className={cx('min-w-0', !detail && 'hidden md:block')}>
             {detail && <Button variant="ghost" size="sm" className={"px-0 md:hidden"} onClick={() => { setSel(null); setCreating(false); setContext(null); }}>{lead ? 'Back to all calls' : 'Back to list'}</Button>}
             {creating ? <NewCall key={callNo} live={live} cases={db.cases} onContext={setContext} onCancel={() => { setCreating(false); setContext(null); }} onSave={create} onHandover={handover} /> :
-             current ? <CaseView onProcure={(team === 'tech' || team === 'installs') && !lead ? () => procure(current) : undefined} key={current.id + current.stage + team} c={current} team={lead ? 'lead' : team} split={!kb} cases={db.cases} act={act} saveDraft={k => patch(current.id, { draft: k })} submit={submit} openSheet={() => setSheet(true)} /> :
+             current ? <CaseView onAmend={team === 'tech' || lead ? act : undefined} onProcure={(team === 'tech' || team === 'installs') && !lead ? () => procure(current) : undefined} key={current.id + current.stage + team} c={current} team={lead ? 'lead' : team} split={!kb} cases={db.cases} act={act} saveDraft={k => patch(current.id, { draft: k })} submit={submit} openSheet={() => setSheet(true)} /> :
              <Overview cases={db.cases} tabs={tabs} go={switchTeam} openCall={open} />}
           </main>
           {kb && <>
