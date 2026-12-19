@@ -752,6 +752,7 @@ async function tokenRequest(body) {
 }
 
 async function signIn() {
+  sessionStorage.removeItem('knack.signedOut');
   const verifier = randomText(48), state = randomText(16);
   const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
   sessionStorage.setItem('knack.pkce', JSON.stringify({ verifier, state }));
@@ -790,6 +791,7 @@ async function finishSignIn() {
 function signOut() {
   const t = readTokens();
   sessionStorage.removeItem('knack.tokens');
+  sessionStorage.setItem('knack.signedOut', '1');
   const done = () => location.assign(redirectUri());
   if (!t) return done();
   fetch(`${KNACK.api}/v1/oauth/revoke`, { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ token: t.accessToken, client_id: KNACK.clientId }) }).catch(() => {}).finally(done);
@@ -799,7 +801,7 @@ function Account() {
   const [name, setName] = useState(''), [error, setError] = useState('');
   useEffect(() => {
     if (!canSignIn()) return;
-    finishSignIn().then(() => readTokens() && knackFetch(`/v1/live-app/${KNACK.appId}/session`).then(d => setName(d.session.user.name.fullName)))
+    knackFetch(`/v1/live-app/${KNACK.appId}/session`).then(d => setName(d.session.user.name.fullName))
       .catch(e => setError(e.message));
   }, []);
   if (!canSignIn()) return <span className="ml-auto text-xs text-mute">Sample data</span>;
@@ -807,6 +809,29 @@ function Account() {
     {error && <span role="alert" className="text-red font-bold">{error}</span>}
     {name ? <><b>{name}</b><Button variant="ghost" size="sm" onClick={signOut}>Sign out</Button></> : <Button variant="outline" size="sm" onClick={signIn}>Sign in</Button>}
   </div>;
+}
+
+// On the web address nothing is shown until the person has signed in.
+function Gate({ children }) {
+  const [state, setState] = useState(canSignIn() ? 'checking' : 'in');
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (!canSignIn()) return;
+    finishSignIn().then(() => {
+      if (readTokens()) return setState('in');
+      if (sessionStorage.getItem('knack.signedOut')) return setState('out');
+      return signIn();
+    }).catch(e => { setError(e.message); setState('out'); });
+  }, []);
+  if (state === 'in') return children;
+  return <main className="min-h-screen flex items-center justify-center p-4">
+    <div className="w-full max-w-sm border-2 border-ink bg-white p-6 space-y-4">
+      <h1 className="text-2xl font-bold tracking-tight">Service Calls</h1>
+      {state === 'checking' ? <p>Opening sign in.</p> : <>
+        {error && <p role="alert" className="text-red font-bold">{error}</p>}
+        <Button variant="accent" size="lg" className="w-full" onClick={signIn}>Sign in</Button></>}
+    </div>
+  </main>;
 }
 
 /* ---------- App ---------- */
@@ -920,7 +945,7 @@ function App() {
     {sheet && current?.check && <Sheet c={current} onClose={() => setSheet(false)} />}
   </>;
 }
-ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+ReactDOM.createRoot(document.getElementById('root')).render(<Gate><App /></Gate>);
 </script>
 </body>
 </html>
