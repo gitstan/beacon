@@ -93,7 +93,12 @@ const STAGES = [
 const RAIL = ['Tech Support','Installations','Warehouse','Engineer','RCA','Closed'];
 const TEAMS = [['tech','Tech Support'],['installs','Installations'],['warehouse','Warehouse'],['engineer','Engineer'],['care','Customer Care'],['lead','Team Lead'],['register','RCA Register']];
 const stageOf = c => STAGES.find(s => s.id === c.stage);
-const partsReady = c => c.partsStatus === 'allocated' || c.partsStatus === 'none';
+// Sample stock levels. Signed in, they come from the Knack Parts table instead.
+const STOCK = Object.fromEntries(PARTS.map((n, i) => [n, { Receiver: 0, 'Heating element': 0 }[n] ?? (i % 5) + 2]));
+const stockOf = n => STOCK[n] ?? 0;
+const shortParts = (parts = [], qty = {}) => parts.filter(n => stockOf(n) < (qty[n] || 1));
+// 'check' means not yet issued: ready when everything is in stock.
+const partsReady = c => c.partsStatus === 'allocated' || c.partsStatus === 'none' || (c.partsStatus === 'check' && !shortParts(c.parts, c.qty).length);
 // No date can be offered until the parts are in stock or have a delivery date.
 const partsBlocked = c => !partsReady(c) && !(c.partsStatus === 'hold' && c.partsDate);
 const needsSecondVisit = c => c.stage === 'visit' && c.needed === 'Both' && c.visits.length === 1;
@@ -117,7 +122,7 @@ const HOLIDAYS = ['2026-12-25','2026-12-28','2027-01-01','2027-03-26','2027-03-2
 // Next ten working days, never earlier than the date parts are due.
 function workingDays(from) {
   const out = [];
-  for (let n = 1; out.length < 10 && n < 120; n++) { const d = addDays(n), day = new Date(d).getDay(); if (day !== 0 && day !== 6 && !HOLIDAYS.includes(d) && (!from || d >= from)) out.push(d); }
+  for (let n = 1; out.length < 10 && n < 120; n++) { const d = addDays(n), day = new Date(d).getDay(); if (day !== 0 && day !== 6 && !HOLIDAYS.includes(d) && (!from || d > from)) out.push(d); }
   return out;
 }
 const scDate = c =>(c.visits || []).map(v => v.date).sort().pop() || '';
@@ -215,8 +220,17 @@ function PartsPicker({ value, onChange, qty = {}, onQty }) {
   const options = [...new Set([...PARTS, ...value])];
   const add = () => { const p = custom.trim(); if (p && !value.includes(p)) onChange([...value, p]); setCustom(''); };
   return <div><Choice label="Parts" multi options={options} value={value} onChange={onChange} />
-    {value.length > 0 && <ul className="mt-3 max-w-md border-t-2 border-ink">{value.map(n => <li key={n} className="flex items-center gap-3 py-1 border-b border-line"><span className="text-sm text-mute w-16">{partCode(n)}</span><span className="flex-1">{n}</span><label className="flex items-center gap-2 text-sm">Qty<input type="number" min="1" aria-label={'Quantity of ' + n} className="w-20 min-h-[44px] bg-white border border-ink px-2 text-base" value={qty[n] ?? 1} onChange={e => onQty({ ...qty, [n]: e.target.value })} onBlur={e => onQty({ ...qty, [n]: Math.max(1, Math.round(+e.target.value) || 1) })} /></label></li>)}</ul>}
+    {value.length > 0 && <ul className="mt-3 max-w-md border-t-2 border-ink">{value.map(n => <li key={n} className="flex items-center gap-3 py-1 border-b border-line"><span className="text-sm text-mute w-16">{partCode(n)}</span><span className="flex-1">{n}</span><Badge tone={stockOf(n) >= (qty[n] || 1) ? 'blue' : 'red'}>{stockOf(n) ? `In stock: ${stockOf(n)}` : 'Out of stock: 0'}</Badge><label className="flex items-center gap-2 text-sm">Qty<input type="number" min="1" aria-label={'Quantity of ' + n} className="w-20 min-h-[44px] bg-white border border-ink px-2 text-base" value={qty[n] ?? 1} onChange={e => onQty({ ...qty, [n]: e.target.value })} onBlur={e => onQty({ ...qty, [n]: Math.max(1, Math.round(+e.target.value) || 1) })} /></label></li>)}</ul>}
     <div className="flex gap-2 mt-2 max-w-sm"><input aria-label="Add a part not listed" placeholder="Part not listed" className={fieldCls} value={custom} onChange={e => setCustom(e.target.value)} onKeyDown={e => e.key === 'Enter' && add()} /><Button variant="outline" onClick={add}>Add</Button></div></div>;
+}
+
+function Procure({ parts, qty, requested, onProcure }) {
+  const short = shortParts(parts, qty);
+  if (!short.length) return null;
+  return <div className="border-l-4 border-red pl-3 space-y-2">
+    <p className="font-bold">Not enough stock: {short.map(n => `${n} (${stockOf(n)} in stock)`).join(', ')}. No date can be given yet.</p>
+    {requested ? <p><Badge tone="yellow">Sent to Warehouse to procure</Badge></p> : <Button variant="accent" size="sm" onClick={onProcure}>Ask Warehouse to procure</Button>}
+  </div>;
 }
 
 /* ---------- Customer records (fictional) ---------- */
@@ -290,6 +304,7 @@ function NewCall({ live, cases, onCancel, onSave, onHandover, onContext }) {
   const [issue, setIssue] = useState(''), [pick, setPick] = useState(null), [answers, setAnswers] = useState({});
   const [needed, setNeeded] = useState(''), [visit, setVisit] = useState('');
   const [remedy, setRemedy] = useState(''), [parts, setParts] = useState([]), [qty, setQty] = useState({});
+  const [procure, setProcure] = useState(false);
   const [chargeable, setChargeable] = useState(''), [reason, setReason] = useState(''), [notes, setNotes] = useState('');
   const go = n => { setStep(n); scrollTo(0, 0); };
   const [searching, setSearching] = useState(false), [searchError, setSearchError] = useState('');
@@ -319,7 +334,7 @@ function NewCall({ live, cases, onCancel, onSave, onHandover, onContext }) {
     product: product.product, model: product.model, installDate: product.installDate, installer: product.fitter,
     issue: issue === 'Heating' ? 'No Heating' : 'No Hot Water', fault: notes.trim(),
     needed: resolved ? '' : needed, remedy: resolved ? 'Resolved on the phone' : remedy,
-    chargeable: !resolved && chargeable === 'Yes' ? reason : 'Not chargeable', parts: resolved ? [] : jobParts, qty: resolved ? {} : qty,
+    chargeable: !resolved && chargeable === 'Yes' ? reason : 'Not chargeable', parts: resolved ? [] : jobParts, qty: resolved ? {} : qty, procure: !resolved && procure && shortParts(jobParts, qty).length > 0,
   }, diagnosis(), resolved);
   const open = cust ? cases.find(c => c.custRef === cust.custRef && c.stage !== 'closed') : null;
   const status = cust && accountStatus(cust);
@@ -383,12 +398,13 @@ function NewCall({ live, cases, onCancel, onSave, onHandover, onContext }) {
         <Choice label="What is required?" options={['Parts required','Product replacement','Remedial work only']} value={remedy} onChange={setRemedy} />
         {remedy === 'Parts required' && <PartsPicker value={parts} onChange={setParts} qty={qty} onQty={setQty} />}
         {remedy === 'Product replacement' && <p className="border-l-4 border-yellow pl-3">Warehouse will be asked to confirm a replacement {product.model}.</p>}
+        <Procure parts={jobParts} qty={qty} requested={procure} onProcure={() => setProcure(true)} />
         <Choice label="Who is needed?" options={['Electrical','Plumbing','Both']} value={needed} onChange={setNeeded} />
       </>}
       {visit && <Field label="Diagnostic notes"><Textarea value={notes} onChange={setNotes} /></Field>}
       {visit === 'yes' && <div className="space-y-2">
         <Button variant="accent" size="lg" disabled={missing.length > 0} onClick={() => save(false)}>Request date and installer</Button>
-        {jobParts.length > 0 && <p className="text-sm">Goes to Warehouse first. Installations can offer dates once stock or a delivery date is confirmed.</p>}
+        {jobParts.length > 0 && <p className="text-sm">{shortParts(jobParts, qty).length ? 'Installations can offer dates only after Warehouse gives a delivery date.' : 'Parts are in stock, so Installations can offer dates now.'}</p>}
         <Missing list={missing} /></div>}
       {visit === 'no' && <Button variant="accent" size="lg" disabled={!notes.trim()} onClick={() => save(true)}>Close as resolved</Button>}
       <Button variant="ghost" className="px-0" onClick={() => go(3)}>Back to diagnosis</Button>
@@ -405,21 +421,21 @@ function DatesAction({ c, act }) {
   const key = s => s.date + s.window + s.fitter;
   const slots = FITTERS.flatMap(fitter => ['AM','PM'].map(window => ({ date: day, window, fitter }))).sort((a, b) => VANS[a.fitter][1] - VANS[b.fitter][1]);
   const has = s => picked.some(p => key(p) === key(s));
-  if (partsBlocked(c)) return <p><Badge tone="red">Waiting for Warehouse to confirm stock or a delivery date</Badge></p>;
-  const parts = c.partsStatus === 'allocated' ? ['Parts ready', 'blue'] : c.partsStatus === 'none' ? ['No parts needed', 'blue'] : held ? [`Parts due ${fmt(c.partsDate)}`, 'red'] : ['Parts not yet allocated', 'yellow'];
+  if (partsBlocked(c)) return <p><Badge tone="red">{c.partsStatus === 'hold' ? 'Warehouse asked to procure. Waiting for a delivery date' : 'Parts not in stock. No date can be given'}</Badge></p>;
+  const parts = c.partsStatus === 'allocated' ? ['Parts ready', 'blue'] : c.partsStatus === 'none' ? ['No parts needed', 'blue'] : held ? [`Parts due ${fmt(c.partsDate)}`, 'red'] : ['Parts in stock', 'blue'];
   return <div className="space-y-4">
     {c.rejected && <div className="border-l-4 border-yellow pl-3"><p className="font-bold">Customer declined {c.rejected.map(slotText).join('; ')}</p><p>{c.declineReason}</p></div>}
-    <p className="flex flex-wrap items-center gap-2"><Badge tone={parts[1]}>{parts[0]}</Badge>{held && <span className="text-sm">Earlier dates are not offered.</span>}</p>
+    <p className="flex flex-wrap items-center gap-2"><Badge tone={parts[1]}>{parts[0]}</Badge>{held && <span className="text-sm">Only dates after delivery are offered.</span>}</p>
     <Field label="Day" className="max-w-xs"><select className={fieldCls} value={day} onChange={e => setDay(e.target.value)}>{days.map(d => <option key={d} value={d}>{new Date(d).toLocaleDateString('en-GB', { weekday: 'short' })} {fmt(d)}</option>)}</select></Field>
     <ul className="border-t-2 border-ink">{slots.map(s => <li key={key(s)} className="border-b border-line"><label className={cx('flex items-center gap-3 min-h-[48px] px-2 cursor-pointer', has(s) && 'bg-paper font-bold')}>
       <input type="checkbox" className="w-5 h-5 accent-black" checked={has(s)} onChange={() => setPicked(p => has(s) ? p.filter(x => key(x) !== key(s)) : [...p, s])} />
-      <span className="w-10">{s.window}</span><span className="flex-1">{s.fitter}<span className="block text-sm text-mute font-normal">{VANS[s.fitter][0]}</span></span><span className="text-sm">{VANS[s.fitter][1]} miles</span></label></li>)}</ul>
+      <span className="w-10">{s.window}</span><span className="flex-1">{s.fitter}{!canSignIn() && <span className="block text-sm text-mute font-normal">{VANS[s.fitter][0]}</span>}</span>{!canSignIn() && <span className="text-sm">{VANS[s.fitter][1]} miles</span>}</label></li>)}</ul>
     {picked.length > 0 && <ul className="flex flex-wrap gap-2">{picked.map(s => <li key={key(s)}><button type="button" className="min-h-[36px] px-3 border-2 border-ink text-sm" onClick={() => setPicked(p => p.filter(x => key(x) !== key(s)))} aria-label={'Remove ' + slotText(s)}>{slotText(s)} ×</button></li>)}</ul>}
     <Button variant="accent" disabled={!picked.length} onClick={() => act({ proposed: picked, stage: 'confirm' }, `${picked.length} slot${picked.length > 1 ? 's' : ''} sent to Tech Support`)}>Send to Tech Support</Button></div>;
 }
 function ConfirmAction({ c, act }) {
   const [pick, setPick] = useState(''), [access, setAccess] = useState(c.access || ''), [note, setNote] = useState('');
-  const offered = c.partsStatus === 'hold' ? c.proposed.filter(s => s.date >= c.partsDate) : c.proposed;
+  const offered = c.partsStatus === 'hold' ? c.proposed.filter(s => s.date > c.partsDate) : c.proposed;
   const logged = outcome => ({ calls: [...(c.calls || []), { date: today(), time: new Date().toTimeString().slice(0, 5), outcome, note }] });
   const attempt = outcome => { act(logged(outcome), `Call: ${outcome.toLowerCase()}`); setNote(''); };
   return <div className="space-y-4"><p>Call <b>{c.name}</b> on <a className="underline font-bold" href={'tel:' + c.phone.replace(/\s/g, '')}>{c.phone}</a> and agree a slot.</p>
@@ -437,7 +453,7 @@ function SecondVisit({ c, act }) {
     <Button variant="accent" disabled={!fitter || !date} onClick={() => act({ visits: [...c.visits, { date, fitter }] }, `Second visit booked with ${fitter} for ${fmt(date)}`)}>Add to Installations calendar</Button></div>;
 }function WarehouseAction({ c, act }) {
   const [parts, setParts] = useState(c.parts), [due, setDue] = useState(c.partsDate || ''), [qty, setQty] = useState(c.qty || {});
-  if (partsReady(c)) return <p>{c.partsStatus === 'none' ? 'No parts needed for this visit.' : `Allocated: ${partList(c.parts, c.qty)}.`}</p>;
+  if (partsReady(c)) return <p>{c.partsStatus === 'none' ? 'No parts needed for this visit.' : c.partsStatus === 'check' ? 'Parts are in stock.' : `Allocated: ${partList(c.parts, c.qty)}.`}</p>;
   return <div className="space-y-4">{c.partsStatus === 'hold' && <p><Badge tone="red">On hold since {fmt(c.holdDate)}. {c.partsDate ? 'Parts due ' + fmt(c.partsDate) : 'No delivery date yet'}</Badge></p>}
     <PartsPicker value={parts} onChange={setParts} qty={qty} onQty={setQty} />
     <div className="flex flex-wrap gap-3 items-end">
@@ -612,7 +628,7 @@ function Overview({ cases, tabs, go, openCall }) {
       <tbody>{[...open].sort((a, b) => a.raised.localeCompare(b.raised)).map(c => <tr key={c.id} className="border-b border-line"><td className="px-2"><button type="button" className="underline font-bold min-h-[36px]" onClick={() => openCall(c.id)}>#{c.id}</button></td><td className="px-2">{c.name}</td><td className="px-2">{c.model}</td><td className="px-2">{c.issue}</td><td className="px-2">{stageOf(c).label}</td><td className="px-2">{daysBetween(c.raised, today())}</td></tr>)}</tbody></table></div>
   </div>;
 }
-function CaseView({ c, team, split, cases, act, saveDraft, submit, openSheet }) {
+function CaseView({ onProcure, c, team, split, cases, act, saveDraft, submit, openSheet }) {
   const s = stageOf(c);
   let title = s.label, body = null;
   const held = c.partsStatus === 'hold';
@@ -630,6 +646,7 @@ function CaseView({ c, team, split, cases, act, saveDraft, submit, openSheet }) 
   return <article>
     <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1"><h2 className="text-2xl font-bold tracking-tight">{c.name}</h2>{c.assignee && <Badge tone="blue">{c.assignee}</Badge>}<span className="text-mute">#{c.id} · {c.custRef}</span>{held && <Badge tone="red">Parts on hold</Badge>}{c.parent && <Badge tone="yellow">Repeat of #{c.parent}</Badge>}</div>
     {c.stage !== 'care' && !c.handover && <Rail c={c} />}
+    {onProcure && ['dates','confirm'].includes(c.stage) && ['check','hold'].includes(c.partsStatus) && !c.partsDate && <div className="mt-3"><Procure parts={c.parts} qty={c.qty} requested={c.partsStatus === 'hold'} onProcure={onProcure} /></div>}
     <div className={cx(split && 'xl:grid xl:grid-cols-2 xl:gap-4 xl:items-start')}><div>
     <section className="mt-3 border-2 border-ink bg-white">
       <h3 className={cx('flex items-center gap-2 px-4 py-2 text-base font-bold', THEME[s.team || 'register'].fill, THEME[s.team || 'register'].on)}><Shape team={team === 'warehouse' ? 'warehouse' : s.team || 'register'} size={14} className="bg-current" />{title}</h3>
@@ -680,8 +697,8 @@ const handlerOf = c => {
   if (c.stage === 'triage' || c.stage === 'rca') return 'tech';
   if (c.stage === 'care') return 'care';
   if (needsSecondVisit(c)) return 'installs';
-  if (c.stage === 'dates') return partsBlocked(c) ? 'warehouse' : 'installs';
-  if (c.stage === 'confirm') return partsBlocked(c) ? 'warehouse' : 'tech';
+  if (c.stage === 'dates') return c.partsStatus === 'hold' && !c.partsDate ? 'warehouse' : 'installs';
+  if (c.stage === 'confirm') return c.partsStatus === 'hold' && !c.partsDate ? 'warehouse' : 'tech';
   return partsReady(c) ? 'engineer' : 'warehouse';
 };
 // New: received today, or nobody has been assigned yet.
@@ -816,7 +833,7 @@ function signOut() {
 }
 
 // Which tabs each Knack role sees. Someone with both roles sees both sets.
-const ROLE_TABS = { profile_30: ['tech', 'lead', 'register'], profile_29: ['tech', 'register'] }; // Tech Admin, Tech Team Member
+const ROLE_TABS = { profile_30: ['tech', 'lead', 'register'], profile_29: ['tech', 'register'], profile_31: ['warehouse'], profile_32: ['installs'] }; // Tech Admin, Tech Team Member, Warehouse, Installation
 const tabsFor = user => user ? TEAMS.map(t => t[0]).filter(id => user.profileKeys.some(k => ROLE_TABS[k]?.includes(id))) : TEAMS.map(t => t[0]);
 
 function Account({ user }) {
@@ -849,7 +866,7 @@ function Gate() {
     <section className="flex items-center justify-center p-8">
       <div className="w-full max-w-sm space-y-4">
         {state === 'checking' ? <p className="text-xl font-bold">Signing you in.</p> : state === 'in' ? <>
-          <p role="alert">{user.name}, your account has no Beacon role. Ask your team lead to add Tech Admin or Tech Team Member.</p>
+          <p role="alert">{user.name}, your account has no Beacon role. Ask your team lead to add one in Knack.</p>
           <Button variant="outline" size="lg" className="w-full" onClick={signOut}>Sign out</Button></> : <>
           <h2 className="text-3xl font-bold tracking-tight">Sign in</h2>
           <p>Use your MeridianCRM email and password.</p>
@@ -881,6 +898,25 @@ async function findCustomers(postcode) {
   return data.records.map(toCustomer);
 }
 
+// Bookings, parts, call log and history travel together in one Knack field (Booking Data).
+const BOOKING = ['parts', 'qty', 'partsStatus', 'partsDate', 'holdDate', 'releaseDate', 'proposed', 'visits', 'calls', 'access', 'agreed', 'rejected', 'declineReason', 'history'];
+const PARTS_STATUS = { check: 'To check', allocated: 'Allocated', none: 'Not needed', hold: 'On hold' };
+const pack = data => encodeURIComponent(JSON.stringify(data));
+const unpack = raw => { try { return JSON.parse(decodeURIComponent(raw || '')) || {}; } catch { return {}; } };
+
+// Read the record again first, so another team's change is not overwritten.
+async function updateCall(c, changes, text, who) {
+  const now = await knackFetch(`${CALLS}/${c.rec}`);
+  if ((STAGES.find(x => x.label === now.field_253_raw)?.id || 'triage') !== c.stage) throw new Error('This call has moved on. It has been reloaded.');
+  const data = unpack(now.field_483_raw);
+  BOOKING.forEach(k => { if (k in changes) data[k] = changes[k]; });
+  data.history = [...(data.history || []), { date: today(), text: `${text} (${who})` }];
+  await saveCall({
+    field_483: pack(data), field_253: changes.stage && STAGES.find(x => x.id === changes.stage).label,
+    field_259: PARTS_STATUS[changes.partsStatus], field_263: changes.access,
+  }, c.rec);
+}
+
 function toCase(r, cust = {}, members) {
   const text = r.field_255_raw || '';
   const partLine = text.match(/\n\nParts: (.*)$/);
@@ -897,12 +933,15 @@ function toCase(r, cust = {}, members) {
     parts: items.map(x => x[1]), qty: Object.fromEntries(items.map(x => [x[1], Number(x[2])])),
     partsStatus: { 'To check': 'check', Allocated: 'allocated', 'On hold': 'hold' }[r.field_259_raw] || 'none',
     stage, raised: isoOf(r.field_251_raw) || isoOf(r.field_268_raw) || today(), closed: stage === 'closed' ? isoOf(r.field_266_raw) || isoOf(r.field_269_raw) || today() : undefined,
-    assignee: members.find(m => m.id === linked(r.field_458_raw))?.name, calls: [], visits: [], proposed: [], history: [],
+    assignee: members.find(m => m.id === linked(r.field_458_raw))?.name, access: r.field_263_raw || '', calls: [], visits: [], proposed: [], history: [],
+    ...unpack(r.field_483_raw),
   };
 }
 
 async function loadLive() {
-  const [team, calls] = await Promise.all([knackFetch(`${TEAM}?rows_per_page=100`), knackFetch(`${CALLS}?rows_per_page=1000`)]);
+  const [team, calls, parts] = await Promise.all([knackFetch(`${TEAM}?rows_per_page=100`), knackFetch(`${CALLS}?rows_per_page=1000`), knackFetch('/v1/objects/object_19/records?rows_per_page=1000')]);
+  Object.keys(STOCK).forEach(n => delete STOCK[n]);
+  parts.records.forEach(r => { STOCK[r.field_293_raw] = Number(r.field_460_raw) || 0; });
   const members = team.records.map(r => ({ id: r.id, name: [r.field_436_raw?.first, r.field_436_raw?.last].filter(Boolean).join(' ') })).filter(m => m.name);
   const ids = [...new Set(calls.records.map(r => linked(r.field_401_raw)).filter(Boolean))];
   const customers = Object.fromEntries(await Promise.all(ids.map(id => knackFetch(`${LEADS}/${id}`).then(r => [id, toCustomer(r)]))));
@@ -915,14 +954,15 @@ const saveCall = (values, rec) => knackFetch(rec ? `${CALLS}/${rec}` : CALLS, { 
 const newCallValues = (f, diagnosis, resolved) => ({
   field_401: [f.customerId], field_252: 'Tech Support', field_253: resolved ? 'Closed' : 'Waiting for dates', field_254: f.issue, field_459: f.model,
   field_255: [f.fault, diagnosis.length ? `Phone diagnosis:\n${diagnosis.join('\n')}` : '', f.parts.length ? `Parts: ${f.parts.map(n => `${n} x${f.qty[n] || 1}`).join('; ')}` : ''].filter(Boolean).join('\n\n'),
-  field_256: resolved ? '' : f.remedy, field_257: f.needed, field_258: f.chargeable, field_259: resolved || !f.parts.length ? 'Not needed' : 'To check', field_426: resolved,
+  field_483: pack({ holdDate: f.procure ? today() : undefined, history: [{ date: today(), text: resolved ? 'Resolved on the phone' : 'Date requested from Installations' + (f.procure ? '. Warehouse asked to procure parts' : '') }] }),
+  field_256: resolved ? '' : f.remedy, field_257: f.needed, field_258: f.chargeable, field_259: resolved || !f.parts.length ? 'Not needed' : f.procure ? 'On hold' : 'To check', field_426: resolved,
 });
 
 // Beacon mark: a lamp on a tower, built from the three primary shapes.
 const Mark = ({ size = 28 }) => <svg width={size} height={size} viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" fill="#141414" /><circle cx="24" cy="14" r="8" fill="#F2B705" /><path d="M17 40 L21 24 H27 L31 40 Z" fill="#D52B1E" /><rect x="10" y="40" width="28" height="4" fill="#1D4E9E" /></svg>;
 
 /* ---------- App ---------- */
-const queueFor = (team, cases) => cases.filter(c => team === 'warehouse' ? !partsReady(c) && !['triage','rca','care','closed'].includes(c.stage) : team === 'installs' ? (c.stage === 'dates' && !partsBlocked(c)) || needsSecondVisit(c) : stageOf(c).team === team).sort((a, b) => a.raised.localeCompare(b.raised) || a.id - b.id);
+const queueFor = (team, cases) => cases.filter(c => team === 'warehouse' ? c.partsStatus === 'hold' && !['triage','rca','care','closed'].includes(c.stage) : team === 'installs' ? c.stage === 'dates' || needsSecondVisit(c) : stageOf(c).team === team).sort((a, b) => a.raised.localeCompare(b.raised) || a.id - b.id);
 
 function App({ user }) {
   const tabs = tabsFor(user);
@@ -967,8 +1007,19 @@ function App({ user }) {
     await refresh(); setNotice(`#${id}: ${name ? 'assigned to ' + name : 'unassigned'}.`);
   }) : patch(id, { assignee: name || undefined }, name ? `Assigned to ${name} by ${user?.name || TEAM_LEAD}` : 'Unassigned');
   const open = id => { setSel(id); setCreating(false); scrollTo(0, 0); };
-  const act = (changes, text) => { patch(current.id, changes, text); setNotice(`#${current.id}: ${text}.`); };
-  const switchTeam = t => { setTeam(t); setSel(null); setCreating(false); setNotice(''); setQuery(''); };
+  const change = (c, changes, text) => {
+    if (!live) { patch(c.id, changes, text); return setNotice(`#${c.id}: ${text}.`); }
+    return send(async () => {
+      try { await updateCall(c, changes, text, user.name); } finally { await refresh(); }
+      setNotice(`#${c.id}: ${text}.`);
+    });
+  };
+  const act = (changes, text) => change(current, changes, text);
+  const procure = c => {
+    const text = `Warehouse asked to procure ${shortParts(c.parts, c.qty).join(', ')}`;
+    change(c, { partsStatus: 'hold', holdDate: today() }, text);
+  };
+  const switchTeam = t => { if (live) refresh(); setTeam(t); setSel(null); setCreating(false); setNotice(''); setQuery(''); };
 
   const saveNew = (values, what) => send(async () => {
     const made = await saveCall(values);
@@ -978,8 +1029,8 @@ function App({ user }) {
   });
   const create = (f, diagnosis, resolved) => {
     if (live) return saveNew(newCallValues(f, diagnosis, resolved), resolved ? 'resolved on the phone' : 'saved and sent for dates');
-    const id = db.next, text = resolved ? 'Resolved on the phone. No visit needed' : f.parts.length ? 'Job sheet sent. Waiting for Warehouse to confirm stock' : 'Date and installer requested from Installations';
-    const c = { ...base(f), id, raised: today(), diagnosis, stage: resolved ? 'closed' : 'dates', closed: resolved ? today() : undefined, partsStatus: resolved || !f.parts.length ? 'none' : 'check', history: [{ date: today(), text }] };
+    const id = db.next, text = resolved ? 'Resolved on the phone. No visit needed' : 'Date and installer requested from Installations' + (f.procure ? '. Warehouse asked to procure parts' : '');
+    const c = { ...base(f), id, raised: today(), diagnosis, stage: resolved ? 'closed' : 'dates', closed: resolved ? today() : undefined, partsStatus: resolved || !f.parts.length ? 'none' : f.procure ? 'hold' : 'check', holdDate: f.procure ? today() : undefined, history: [{ date: today(), text }] };
     setDb(d => ({ next: d.next + 1, cases: [...d.cases, c] }));
     open(id); setNotice(`#${id}: ${text}.`);
   };
@@ -1044,7 +1095,7 @@ function App({ user }) {
           <main className={cx('min-w-0', !detail && 'hidden md:block')}>
             {detail && <Button variant="ghost" size="sm" className={"px-0 md:hidden"} onClick={() => { setSel(null); setCreating(false); setContext(null); }}>{lead ? 'Back to all calls' : 'Back to list'}</Button>}
             {creating ? <NewCall key={callNo} live={live} cases={db.cases} onContext={setContext} onCancel={() => { setCreating(false); setContext(null); }} onSave={create} onHandover={handover} /> :
-             current ? <CaseView key={current.id + current.stage + team} c={current} team={live || lead ? 'lead' : team} split={!kb} cases={db.cases} act={act} saveDraft={k => patch(current.id, { draft: k })} submit={submit} openSheet={() => setSheet(true)} /> :
+             current ? <CaseView onProcure={(team === 'tech' || team === 'installs') && !lead ? () => procure(current) : undefined} key={current.id + current.stage + team} c={current} team={lead ? 'lead' : team} split={!kb} cases={db.cases} act={act} saveDraft={k => patch(current.id, { draft: k })} submit={submit} openSheet={() => setSheet(true)} /> :
              <Overview cases={db.cases} tabs={tabs} go={switchTeam} openCall={open} />}
           </main>
           {kb && <>
