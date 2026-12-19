@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Service Calls | Fischer Future Heat</title>
+<title>Beacon</title>
 <script src="https://unpkg.com/react@18.3.1/umd/react.production.min.js" crossorigin></script>
 <script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js" crossorigin></script>
 <script src="https://unpkg.com/@babel/standalone@7.26.4/babel.min.js" crossorigin></script>
@@ -832,22 +832,31 @@ function Gate() {
   useEffect(() => {
     if (!canSignIn()) return;
     finishSignIn().then(async () => {
-      if (!readTokens()) return sessionStorage.getItem('knack.signedOut') ? setState('out') : signIn();
+      if (!readTokens()) return setState('out');
       const { session } = await knackFetch(`/v1/live-app/${KNACK.appId}/session`);
       setUser({ name: session.user.name.fullName, profileKeys: session.user.profileKeys || [] });
       setState('in');
     }).catch(e => { setError(e.message); setState('out'); });
   }, []);
   if (state === 'in' && tabsFor(user).length) return <App user={user} />;
-  return <main className="min-h-screen flex items-center justify-center p-4">
-    <div className="w-full max-w-sm border-2 border-ink bg-white p-6 space-y-4">
-      <h1 className="text-2xl font-bold tracking-tight">Service Calls</h1>
-      {state === 'checking' ? <p>Opening sign in.</p> : state === 'in' ? <>
-        <p role="alert">{user.name}, your account has no Service Calls role. Ask your team lead to add Tech Admin or Tech Team Member.</p>
-        <Button variant="outline" size="lg" className="w-full" onClick={signOut}>Sign out</Button></> : <>
-        {error && <p role="alert" className="text-red font-bold">{error}</p>}
-        <Button variant="accent" size="lg" className="w-full" onClick={signIn}>Sign in</Button></>}
-    </div>
+  return <main className="min-h-screen grid md:grid-cols-2 bg-paper">
+    <section className="bg-ink text-paper p-8 md:p-12 flex flex-col justify-between gap-10">
+      <Mark size={72} />
+      <div><h1 className="text-6xl md:text-8xl font-bold tracking-tighter leading-none">Beacon</h1>
+        <p className="mt-4 text-xl max-w-sm">Service calls, from first diagnosis to root cause.</p></div>
+      <div className="grid grid-cols-4 h-3" aria-hidden="true"><span className="bg-red" /><span className="bg-blue" /><span className="bg-yellow" /><span className="bg-paper" /></div>
+    </section>
+    <section className="flex items-center justify-center p-8">
+      <div className="w-full max-w-sm space-y-4">
+        {state === 'checking' ? <p className="text-xl font-bold">Signing you in.</p> : state === 'in' ? <>
+          <p role="alert">{user.name}, your account has no Beacon role. Ask your team lead to add Tech Admin or Tech Team Member.</p>
+          <Button variant="outline" size="lg" className="w-full" onClick={signOut}>Sign out</Button></> : <>
+          <h2 className="text-3xl font-bold tracking-tight">Sign in</h2>
+          <p>Use your MeridianCRM email and password.</p>
+          {error && <p role="alert" className="text-red font-bold">{error}</p>}
+          <Button variant="accent" size="lg" className="w-full" onClick={signIn}>Sign in</Button></>}
+      </div>
+    </section>
   </main>;
 }
 
@@ -909,6 +918,9 @@ const newCallValues = (f, diagnosis, resolved) => ({
   field_256: resolved ? '' : f.remedy, field_257: f.needed, field_258: f.chargeable, field_259: resolved || !f.parts.length ? 'Not needed' : 'To check', field_426: resolved,
 });
 
+// Beacon mark: a lamp on a tower, built from the three primary shapes.
+const Mark = ({ size = 28 }) => <svg width={size} height={size} viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" fill="#141414" /><circle cx="24" cy="14" r="8" fill="#F2B705" /><path d="M17 40 L21 24 H27 L31 40 Z" fill="#D52B1E" /><rect x="10" y="40" width="28" height="4" fill="#1D4E9E" /></svg>;
+
 /* ---------- App ---------- */
 const queueFor = (team, cases) => cases.filter(c => team === 'warehouse' ? !partsReady(c) && !['triage','rca','care','closed'].includes(c.stage) : team === 'installs' ? (c.stage === 'dates' && !partsBlocked(c)) || needsSecondVisit(c) : stageOf(c).team === team).sort((a, b) => a.raised.localeCompare(b.raised) || a.id - b.id);
 
@@ -946,7 +958,7 @@ function App({ user }) {
 
   const queue = queueFor(team, db.cases);
   const q = query.trim().toLowerCase();
-  const list = q ? db.cases.filter(c => [c.id, c.name, c.custRef, c.postcode].join(' ').toLowerCase().includes(q)) : queue;
+  const list = q ? db.cases.filter(c => [c.id, c.name, c.custRef, c.postcode].join(' ').toLowerCase().includes(q)) : team === 'lead' ? db.cases.filter(c => c.stage !== 'closed').sort((a, b) => a.raised.localeCompare(b.raised) || a.id - b.id) : queue;
   const current = db.cases.find(c => c.id === sel);
   const patch = (id, changes, text) => setDb(d => ({ ...d, cases: d.cases.map(c => c.id === id ? { ...c, ...changes, history: text ? [...c.history, { date: today(), text }] : c.history } : c) }));
   const assign = (id, name) => live ? send(async () => {
@@ -998,7 +1010,7 @@ function App({ user }) {
     <div id="app-shell">
       <header className="bg-paper border-b-4 border-ink">
         <div className="px-4 flex flex-wrap items-center gap-x-4">
-          <h1 className="font-bold text-xl tracking-tight py-2">Service Calls</h1>
+          <h1 className="flex items-center gap-2 font-bold text-xl tracking-tight py-2"><Mark />Beacon</h1>
           <nav className="flex flex-wrap" aria-label="Team">{TEAMS.filter(t => tabs.includes(t[0])).map(([id, label]) => { const n = id === 'register' ? 0 : queueFor(id, db.cases).length; const on = team === id; return <button type="button" key={id} aria-current={on ? 'page' : undefined} onClick={() => switchTeam(id)} className={cx('flex items-center gap-2 min-h-[44px] px-3 text-sm font-bold', on ? cx(THEME[id].fill, THEME[id].on) : 'hover:bg-white')}><Shape team={id} size={12} className={on ? 'bg-current' : null} />{label}{n > 0 && <span>{n}</span>}</button>; })}</nav>
           <Account user={user} />
         </div>
@@ -1007,18 +1019,16 @@ function App({ user }) {
       {live && loading && <p className="px-6 py-2">Loading from Knack.</p>}
       {loadError && <p role="alert" className="bg-red text-white px-6 py-2">Could not load from Knack. {loadError} <button type="button" className="underline font-bold" onClick={refresh}>Try again</button></p>}
       {storageError && <p role="alert" className="bg-red text-white px-6 py-2">This device is out of storage. Changes will be lost if the page is closed.</p>}
-      {team === 'register' ? <Register cases={db.cases} open={id => { setTeam('tech'); open(id); }} /> : team === 'lead' ? (current ?
-        <main className="p-3"><Button variant="ghost" size="sm" className="px-0" onClick={() => setSel(null)}>Back to all calls</Button>
-          <CaseView key={current.id + current.stage + team} c={current} team="lead" split cases={db.cases} openSheet={() => setSheet(true)} /></main> :
-        <TeamLead cases={db.cases} status={leadStatus} setStatus={setLeadStatus} team={leadTeam} setTeam={setLeadTeam} member={leadMember} setMember={setLeadMember} assign={assign} members={members} live={live} query={query} setQuery={setQuery} openCall={open} reset={reset} />) : (() => {
-        const kb = team === 'tech';
+      {team === 'register' ? <Register cases={db.cases} open={id => { setTeam('tech'); open(id); }} /> : team === 'lead' && !current ? <TeamLead cases={db.cases} status={leadStatus} setStatus={setLeadStatus} team={leadTeam} setTeam={setLeadTeam} member={leadMember} setMember={setLeadMember} assign={assign} members={members} live={live} query={query} setQuery={setQuery} openCall={open} reset={reset} /> : (() => {
+        const lead = team === 'lead';
+        const kb = team === 'tech' || lead;
         const detail = current || creating;
         return <div className={cx('p-3 grid gap-3 items-start', kb ? 'md:grid-cols-[240px_minmax(0,1fr)] xl:grid-cols-[260px_minmax(0,1fr)_360px]' : 'md:grid-cols-[260px_minmax(0,1fr)]')}>
           <aside className={cx('min-w-0', 'md:sticky md:top-2 md:h-[calc(100vh-70px)] md:overflow-auto md:bg-white md:border-2 md:border-ink md:p-2', detail && 'hidden md:block')}>
             <div className="flex flex-col gap-2 mb-2">
-              {kb && <Button variant="accent" size="sm" onClick={startCall}>New tech call</Button>}
+              {lead ? <Button variant="outline" size="sm" onClick={() => setSel(null)}>Back to all calls</Button> : kb && <Button variant="accent" size="sm" onClick={startCall}>New tech call</Button>}
               <input type="search" aria-label="Search all calls" placeholder="Search name, ref, postcode" className={cx(fieldCls, 'min-h-[36px] text-sm')} value={query} onChange={e => setQuery(e.target.value)} />
-              <p className="text-sm font-bold self-center whitespace-nowrap">{q ? `${list.length} found` : `${list.length} waiting, oldest first`}</p>
+              <p className="text-sm font-bold self-center whitespace-nowrap">{q ? `${list.length} found` : `${list.length} ${lead ? "open" : "waiting"}, oldest first`}</p>
             </div>
             <ul className="border-t-2 border-ink">{list.map(c => <li key={c.id}><button type="button" onClick={() => { open(c.id); setNotice(''); }} aria-current={sel === c.id || undefined} className={cx('w-full flex text-left border-b border-line', sel === c.id ? 'bg-ink text-paper' : 'bg-white hover:bg-paper')}>
               <span className={cx('w-9 shrink-0 flex items-center justify-center text-sm font-bold', THEME[stageOf(c).team || 'register'].fill, THEME[stageOf(c).team || 'register'].on)} title="Days open">{daysBetween(c.raised, today())}d</span>
@@ -1032,9 +1042,9 @@ function App({ user }) {
             {!live && <Button variant="ghost" size="sm" className="mt-2 px-0" onClick={reset}>Reset sample data</Button>}
           </aside>
           <main className={cx('min-w-0', !detail && 'hidden md:block')}>
-            {detail && <Button variant="ghost" size="sm" className={"px-0 md:hidden"} onClick={() => { setSel(null); setCreating(false); setContext(null); }}>Back to list</Button>}
+            {detail && <Button variant="ghost" size="sm" className={"px-0 md:hidden"} onClick={() => { setSel(null); setCreating(false); setContext(null); }}>{lead ? 'Back to all calls' : 'Back to list'}</Button>}
             {creating ? <NewCall key={callNo} live={live} cases={db.cases} onContext={setContext} onCancel={() => { setCreating(false); setContext(null); }} onSave={create} onHandover={handover} /> :
-             current ? <CaseView key={current.id + current.stage + team} c={current} team={live ? 'lead' : team} split={!kb} cases={db.cases} act={act} saveDraft={k => patch(current.id, { draft: k })} submit={submit} openSheet={() => setSheet(true)} /> :
+             current ? <CaseView key={current.id + current.stage + team} c={current} team={live || lead ? 'lead' : team} split={!kb} cases={db.cases} act={act} saveDraft={k => patch(current.id, { draft: k })} submit={submit} openSheet={() => setSheet(true)} /> :
              <Overview cases={db.cases} tabs={tabs} go={switchTeam} openCall={open} />}
           </main>
           {kb && <>
