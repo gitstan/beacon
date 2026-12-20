@@ -698,7 +698,7 @@ function Overview({ cases, tabs, go, openCall }) {
 }
 // A ticket can be amended until the day before the first visit.
 const canAmend = c => ['triage', 'dates', 'confirm', 'visit'].includes(c.stage) && !c.handover && (!c.visits.length || today() < c.visits[0].date);
-function Amend({ c, onSave }) {
+function Amend({ c, may, onSave }) {
   const [open, setOpen] = useState(false);
   const start = () => ({ fault: c.fault, needed: c.needed, remedy: c.remedy || (c.parts.length ? 'Parts required' : 'Remedial work only'), parts: c.parts, qty: c.qty || {}, chargeable: c.chargeable, access: c.access || '', internal: c.internal || '', model: c.parts[0]?.startsWith('Replacement ') ? c.parts[0].slice(12) : c.model });
   const [f, setF] = useState(start);
@@ -727,14 +727,14 @@ function Amend({ c, onSave }) {
     {f.remedy === 'Product replacement' && <Replacement product={c.product} value={f.model} onChange={set('model')} />}
     <Choice label="Chargeable" options={CHARGEABLE} value={f.chargeable} onChange={set('chargeable')} />
     <Field label="Access notes for the fitter"><Textarea value={f.access} onChange={set('access')} /></Field>
-    <Field label="Internal note" hint="Not shown to the installer."><Textarea value={f.internal} onChange={set('internal')} /></Field>
+    {may('internal') && <Field label="Internal note" hint="Not shown to the installer."><Textarea value={f.internal} onChange={set('internal')} /></Field>}
     {unbook && <p role="alert" className="border-l-4 border-red pl-3 font-bold">These parts are not in stock. Saving removes the offered or booked date and sends the call back to Installations.</p>}
     <div className="flex flex-wrap gap-3"><Button variant="accent" disabled={!changed.length || !f.fault.trim() || (f.remedy === 'Parts required' && !parts.length)} onClick={save}>Save changes</Button><Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button></div>
   </section>;
 }
 
 // Installations: change offered or booked dates and fitter, and add notes, until the fitter submits.
-function InstallsAmend({ c, onSave }) {
+function InstallsAmend({ c, may, onSave }) {
   const [open, setOpen] = useState(false);
   const key = c.visits.length ? 'visits' : 'proposed';
   const start = () => ({ slots: c[key].map(v => ({ ...v })), fitterNote: c.fitterNote || '', installNote: c.installNote || '' });
@@ -764,7 +764,7 @@ function InstallsAmend({ c, onSave }) {
     </div>)}
     {!f.slots.length && <p className="text-sm text-mute">No dates offered yet. Offer them below.</p>}
     <Field label="Note for the fitter" hint="Shown on the job sheet."><Textarea value={f.fitterNote} onChange={v => setF(x => ({ ...x, fitterNote: v }))} /></Field>
-    <Field label="Internal note" hint="Not shown to the fitter."><Textarea value={f.installNote} onChange={v => setF(x => ({ ...x, installNote: v }))} /></Field>
+    {may('installNote') && <Field label="Internal note" hint="Not shown to the fitter."><Textarea value={f.installNote} onChange={v => setF(x => ({ ...x, installNote: v }))} /></Field>}
     {moved.some(v => v.date && v.date < min) && <p role="alert" className="border-l-4 border-red pl-3 font-bold">The earliest date for this call is {fmt(min)}.</p>}
     {reconfirm && <p className="border-l-4 border-yellow pl-3">Saving sends this call to Tech Support to confirm the new date with the customer.</p>}
     <div className="flex flex-wrap gap-3"><Button variant="accent" disabled={!changed.length || invalid} onClick={save}>Save changes</Button><Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button></div>
@@ -783,7 +783,7 @@ function FitterDiary({ cases, openCall }) {
   </section>;
 }
 
-function CaseView({ onAmend, onProcure, c, team, split, cases, act, saveDraft, submit, openSheet }) {
+function CaseView({ may, onAmend, onProcure, c, team, split, cases, act, saveDraft, submit, openSheet }) {
   const s = stageOf(c);
   let title = s.label, body = null;
   const held = c.partsStatus === 'hold';
@@ -801,8 +801,8 @@ function CaseView({ onAmend, onProcure, c, team, split, cases, act, saveDraft, s
   return <article>
     <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1"><h2 className="text-2xl font-bold tracking-tight">{c.name}</h2>{c.assignee && <Badge tone="blue">{c.assignee}</Badge>}<span className="text-mute">{ticket(c.id)} · {c.custRef}</span>{held && <Badge tone="red">Parts on hold</Badge>}{c.parent && <Badge tone="yellow">Repeat of {ticket(c.parent)}</Badge>}</div>
     {c.stage !== 'care' && !c.handover && <Rail c={c} />}
-    {onAmend && (team === 'tech' || team === 'lead') && canAmend(c) && <Amend c={c} onSave={onAmend} />}
-    {team === 'installs' && ['dates','confirm','visit'].includes(c.stage) && <InstallsAmend c={c} onSave={act} />}
+    {onAmend && canAmend(c) && <Amend c={c} may={may} onSave={onAmend} />}
+    {may('reschedule') && ['dates','confirm','visit'].includes(c.stage) && <InstallsAmend c={c} may={may} onSave={act} />}
     {onProcure && ['dates','confirm'].includes(c.stage) && ['check','hold'].includes(c.partsStatus) && !c.partsDate && <div className="mt-3"><Procure parts={c.parts} qty={c.qty} requested={c.partsStatus === 'hold'} onProcure={onProcure} /></div>}
     <div className={cx(split && 'xl:grid xl:grid-cols-2 xl:gap-4 xl:items-start')}><div>
     <section className="mt-3 border-2 border-ink bg-white">
@@ -814,13 +814,13 @@ function CaseView({ onAmend, onProcure, c, team, split, cases, act, saveDraft, s
       <p className="text-lg mb-4 max-w-2xl whitespace-pre-line">{c.fault}</p>
       <Facts rows={[['Product', c.model], ['Issue', c.issue], ['Needed', c.needed], ['Required', c.remedy || 'Not set'], ['Chargeable', c.chargeable], ['Parts expected', partList(c.parts, c.qty) || 'None'], ['Phone', c.phone], ['Address', `${c.address || ''} ${c.postcode}`], ['Installed', fmt(c.installDate)], ['Visit', c.visits.length ? c.visits.map(v => `${fmt(v.date)} ${v.window || ''} ${v.fitter}`).join(', ') : 'Not booked'], ['Access notes', c.access || 'None'], ['Note for the fitter', c.fitterNote || 'None']]} />
       {c.calls?.length > 0 && <div className="mt-5"><h4 className="font-bold mb-1">Customer calls</h4><ul className="text-sm border-t-2 border-ink">{[...c.calls].reverse().map((x, i) => <li key={i} className="flex flex-wrap gap-x-4 py-1 border-b border-line"><span className="text-mute">{fmt(x.date)} {x.time}</span><b>{x.outcome}</b><span>{x.note}</span></li>)}</ul></div>}
-      {team !== 'installs' && c.diagnosis?.length > 0 && <details className="mt-4"><summary className="cursor-pointer font-bold">Phone diagnosis ({c.diagnosis.length} steps)</summary><ul className="mt-2 text-sm">{c.diagnosis.map(d => <li key={d} className="py-1 border-b border-line">{d}</li>)}</ul></details>}
+      {may('diagnosis') && c.diagnosis?.length > 0 && <details className="mt-4"><summary className="cursor-pointer font-bold">Phone diagnosis ({c.diagnosis.length} steps)</summary><ul className="mt-2 text-sm">{c.diagnosis.map(d => <li key={d} className="py-1 border-b border-line">{d}</li>)}</ul></details>}
     </Section>}
-    {['tech','lead','installs'].includes(team) && c.installNote && <Section title="Installations note"><p className="border-l-4 border-yellow pl-3 whitespace-pre-line">{c.installNote}</p><p className="text-sm text-mute mt-1">Not shown to the fitter.</p></Section>}
-    {(team === 'tech' || team === 'lead') && c.internal && <Section title="Internal note"><p className="border-l-4 border-yellow pl-3 whitespace-pre-line">{c.internal}</p><p className="text-sm text-mute mt-1">Not shown to the installer.</p></Section>}
+    {may('installNote') && c.installNote && <Section title="Installations note"><p className="border-l-4 border-yellow pl-3 whitespace-pre-line">{c.installNote}</p><p className="text-sm text-mute mt-1">Not shown to the fitter.</p></Section>}
+    {may('internal') && c.internal && <Section title="Internal note"><p className="border-l-4 border-yellow pl-3 whitespace-pre-line">{c.internal}</p><p className="text-sm text-mute mt-1">Not shown to the installer.</p></Section>}
     {(team === 'tech' || team === 'lead') && CUSTOMERS.some(x => x.custRef === c.custRef) && <Section title="Customer record"><details><summary className="cursor-pointer font-bold">Orders, products and previous calls</summary><div className="mt-4"><CustomerRecord cust={CUSTOMERS.find(x => x.custRef === c.custRef)} cases={cases} /></div></details></Section>}
-    {team !== 'installs' && c.check && <Section title="Customer documents"><Button variant="outline" onClick={openSheet}>Service Call Checklist {ticket(c.id)}</Button></Section>}
-    {team !== 'installs' && <Section title="History"><ul className="text-sm">{[...c.history].reverse().map((h, i) => <li key={i} className="flex gap-4 py-1 border-b border-line"><span className="text-mute w-24 shrink-0">{fmt(h.date)}</span>{h.text}</li>)}</ul>{!c.history.length && <p className="text-sm text-mute">No activity yet.</p>}</Section>}
+    {may('docs') && c.check && <Section title="Customer documents"><Button variant="outline" onClick={openSheet}>Service Call Checklist {ticket(c.id)}</Button></Section>}
+    {may('history') && <Section title="History"><ul className="text-sm">{[...c.history].reverse().map((h, i) => <li key={i} className="flex gap-4 py-1 border-b border-line"><span className="text-mute w-24 shrink-0">{fmt(h.date)}</span>{h.text}</li>)}</ul>{!c.history.length && <p className="text-sm text-mute">No activity yet.</p>}</Section>}
     </div></div>
   </article>;
 }
@@ -867,7 +867,7 @@ const statusOf = c => c.stage === 'closed' ? 'Resolved' : c.raised === today() |
 const STATUSES = [['All','Every open call'],['New','Today or unassigned'],['Open','In progress'],['RCA','Awaiting review'],['Resolved','Closed']];
 const teamName = id => TEAMS.find(t => t[0] === id)?.[1];
 
-function TeamLead({ members, live, cases, status, setStatus, team, setTeam, member, setMember, assign, query, setQuery, openCall, reset }) {
+function TeamLead({ members, live, cases, status, setStatus, team, setTeam, member, setMember, assign, canAssign, query, setQuery, openCall, reset }) {
   const q = query.trim().toLowerCase();
   const inStatus = cases.filter(c => status === 'All' ? c.stage !== 'closed' : statusOf(c) === status);
   const rows = inStatus.filter(c => (team === 'All' || handlerOf(c) === team) && (member === 'All' || (c.assignee || 'Unassigned') === member) && (!q || [c.id, ticket(c.id), c.name, c.custRef, c.postcode, c.model, c.issue, c.assignee].join(' ').toLowerCase().includes(q)))
@@ -890,7 +890,7 @@ function TeamLead({ members, live, cases, status, setStatus, team, setTeam, memb
         <td className="px-2"><button type="button" className="underline font-bold min-h-[36px]" onClick={() => openCall(c.id)}>{ticket(c.id)}</button></td>
         <td className="px-2">{c.name}<span className="block text-xs text-mute">{c.postcode}</span></td><td className="px-2">{c.model}</td><td className="px-2">{c.issue}</td>
         <td className="px-2"><Badge tone={{ New: 'yellow', Open: 'plain', RCA: 'red', Resolved: 'blue' }[statusOf(c)]}>{statusOf(c)}</Badge></td>
-        <td className="px-2">{c.stage === 'closed' ? c.assignee || <span className="text-mute">Unassigned</span> :
+        <td className="px-2">{c.stage === 'closed' || !canAssign ? c.assignee || <span className="text-mute">Unassigned</span> :
           <select aria-label={'Assign call ' + ticket(c.id)} className={cx('min-h-[36px] border px-1', c.assignee ? 'bg-white border-line' : 'bg-yellow border-ink font-bold')} value={c.assignee || ''} onChange={e => assign(c.id, e.target.value)}>
             <option value="">Unassigned</option>{members.map(m => <option key={m}>{m}</option>)}</select>}</td>
         <td className="px-2 whitespace-nowrap">{h ? <span className="flex items-center gap-2 font-bold"><Shape team={h} size={12} />{teamName(h)}</span> : <span className="text-mute">None</span>}</td>
@@ -993,10 +993,62 @@ function signOut() {
   fetch(`${KNACK.api}/v1/oauth/revoke`, { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ token: t.accessToken, client_id: KNACK.clientId }) }).catch(() => {}).finally(done);
 }
 
-// Which tabs each Knack role sees. Someone with both roles sees both sets.
-const ROLE_TABS = { profile_30: ['tech', 'lead', 'engineer', 'register'], profile_29: ['tech', 'register'], profile_31: ['warehouse'], profile_32: ['installs'], profile_33: ['engineer'] }; // Tech Admin, Tech Team Member, Warehouse, Installation, Fitter
-const tabsFor = user => user ? TEAMS.map(t => t[0]).filter(id => user.profileKeys.some(k => ROLE_TABS[k]?.includes(id))) : TEAMS.map(t => t[0]);
+// What each Knack role can see and do. Tech Admin changes it on the Access screen.
+const ADMIN = 'profile_30';
+const ROLES = [[ADMIN,'Tech Admin'],['profile_29','Tech Team'],['profile_32','Installations'],['profile_31','Warehouse'],['profile_33','Fitter']];
+const FEATURES = [
+  ['Screens', [['tech','Tech Support'],['installs','Installations'],['warehouse','Warehouse'],['engineer','Engineer'],['care','Customer Care'],['lead','Team Lead'],['register','RCA Register']]],
+  ['Parts of a call', [['diagnosis','Phone diagnosis'],['internal','Internal note (Tech Support)'],['installNote','Installations note'],['docs','Customer documents'],['history','History']]],
+  ['Actions', [['newCall','Raise a new call'],['amend','Amend ticket'],['reschedule','Change dates and fitter'],['procure','Ask Warehouse to procure parts'],['assign','Assign calls (needs Team Lead)'],['ownOnly','See only calls booked to them']]],
+];
+const DEFAULT_ACCESS = {
+  profile_30: ['tech','lead','engineer','register','diagnosis','internal','installNote','docs','history','newCall','amend','procure','assign'],
+  profile_29: ['tech','register','diagnosis','internal','installNote','docs','history','newCall','amend','procure'],
+  profile_32: ['installs','installNote','reschedule','procure'],
+  profile_31: ['warehouse','diagnosis','docs','history'],
+  profile_33: ['engineer','diagnosis','docs','history','ownOnly'],
+};
+let SAVED_ACCESS = {}, accessRec = null;
+const allowed = (role, key) => SAVED_ACCESS[role]?.[key] ?? DEFAULT_ACCESS[role]?.includes(key) ?? false;
+const can = (roles, key) => roles.some(r => allowed(r, key));
+// A limit applies only if every role the person has carries it.
+const ownCallsOnly = roles => { const known = roles.filter(r => DEFAULT_ACCESS[r]); return known.length > 0 && known.every(r => allowed(r, 'ownOnly')); };
+const tabsFor = user => user ? TEAMS.map(t => t[0]).filter(id => can(user.profileKeys, id)) : TEAMS.map(t => t[0]);
+const isAdmin = user => !!user?.profileKeys.includes(ADMIN);
+// Sample mode has no sign-in, so the open screen stands in for the role.
+const SAMPLE_ROLE = { tech: 'profile_29', lead: ADMIN, installs: 'profile_32', warehouse: 'profile_31', engineer: 'profile_33' };
 
+const SETTINGS = '/v1/objects/object_34/records';
+async function loadAccess() {
+  try {
+    const record = (await knackFetch(`${SETTINGS}?rows_per_page=10`)).records[0];
+    accessRec = record?.id || null;
+    SAVED_ACCESS = unpack(record?.field_509_raw);
+  } catch {} // The last known settings stay in force.
+}
+async function saveAccess(next) {
+  await loadAccess(); // Reuse the existing record if someone else has just made it.
+  const made = await knackFetch(accessRec ? `${SETTINGS}/${accessRec}` : SETTINGS, { method: accessRec ? 'PUT' : 'POST', body: JSON.stringify({ field_508: 'Access', field_509: pack(next) }) });
+  accessRec = accessRec || made.id || made.record?.id;
+  SAVED_ACCESS = next;
+}
+
+function AccessPanel({ onSave }) {
+  const start = () => Object.fromEntries(ROLES.map(([role]) => [role, Object.fromEntries(FEATURES.flatMap(([, items]) => items).map(([key]) => [key, allowed(role, key)]))]));
+  const [saved, setSaved] = useState(start);
+  const [draft, setDraft] = useState(saved);
+  const changed = JSON.stringify(draft) !== JSON.stringify(saved);
+  const toggle = (role, key) => setDraft(d => ({ ...d, [role]: { ...d[role], [key]: !d[role][key] } }));
+  return <main className="p-3 max-w-4xl mx-auto space-y-3">
+    <div className="border-b-2 border-ink pb-3"><h2 className="text-3xl font-bold tracking-tight">Access</h2><p>Tick what each role can see and do. People get the change when they next switch screen or reload.</p></div>
+    <div className="overflow-x-auto bg-white border-2 border-ink"><table className="w-full text-sm"><thead><tr className="border-b-2 border-ink"><th className="px-2 py-2 text-left">Feature</th>{ROLES.map(([role, name]) => <th key={role} className="px-2">{name}</th>)}</tr></thead>
+      {FEATURES.map(([group, items]) => <tbody key={group}><tr className="bg-ink text-paper"><th colSpan={ROLES.length + 1} className="px-2 py-1 text-left">{group}</th></tr>
+        {items.map(([key, label]) => <tr key={key} className="border-b border-line"><th className="px-2 text-left font-normal">{label}</th>{ROLES.map(([role, name]) => <td key={role} className="text-center"><label className="flex items-center justify-center min-h-[40px] cursor-pointer"><input type="checkbox" className="w-5 h-5" aria-label={`${label}, ${name}`} checked={draft[role][key]} onChange={() => toggle(role, key)} /></label></td>)}</tr>)}</tbody>)}
+    </table></div>
+    <div className="flex flex-wrap gap-3"><Button variant="accent" disabled={!changed} onClick={async () => { if (await onSave(draft)) setSaved(draft); }}>Save changes</Button><Button variant="outline" disabled={!changed} onClick={() => setDraft(saved)}>Undo</Button></div>
+    <p className="text-sm text-mute">This shows or hides things in Beacon. It does not protect the data in Knack. The Access screen is always open to Tech Admin only.</p>
+  </main>;
+}
 function Account({ user }) {
   if (!user) return <span className="ml-auto text-xs text-mute">Sample data</span>;
   return <div className="ml-auto flex items-center gap-2 text-sm"><b>{user.name}</b><Button variant="ghost" size="sm" onClick={signOut}>Sign out</Button></div>;
@@ -1016,7 +1068,9 @@ function Gate() {
       setState('in');
     }).catch(e => { setError(e.message); setState('out'); });
   }, []);
-  if (state === 'in' && tabsFor(user).length) return <App user={user} />;
+  const [ready, setReady] = useState(false);
+  useEffect(() => { if (user) loadAccess().finally(() => setReady(true)); }, [user]);
+  if (state === 'in' && (!user || (ready && (tabsFor(user).length || isAdmin(user))))) return <App user={user} />;
   return <main className="min-h-screen grid md:grid-cols-2 bg-paper">
     <section className="bg-ink text-paper p-8 md:p-12 flex flex-col justify-between gap-10">
       <Mark size={72} />
@@ -1026,7 +1080,7 @@ function Gate() {
     </section>
     <section className="flex items-center justify-center p-8">
       <div className="w-full max-w-sm space-y-4">
-        {state === 'checking' ? <p className="text-xl font-bold">Signing you in.</p> : state === 'in' ? <>
+        {state === 'checking' || (state === 'in' && !ready) ? <p className="text-xl font-bold">Signing you in.</p> : state === 'in' ? <>
           <p role="alert">{user.name}, your account has no Beacon role. Ask your team lead to add one in Knack.</p>
           <Button variant="outline" size="lg" className="w-full" onClick={signOut}>Sign out</Button></> : <>
           <h2 className="text-3xl font-bold tracking-tight">Sign in</h2>
@@ -1140,6 +1194,7 @@ function toCase(r, cust = {}, members) {
 }
 
 async function loadLive() {
+  await loadAccess();
   const [team, calls, parts] = await Promise.all([knackFetch(`${TEAM}?rows_per_page=100`), knackFetch(`${CALLS}?rows_per_page=1000`), knackFetch('/v1/objects/object_19/records?rows_per_page=1000')]);
   await loadProducts().catch(() => {});
   const fitters = await knackFetch('/v1/objects/object_33/records?rows_per_page=100').catch(() => ({ records: [] }));
@@ -1178,7 +1233,11 @@ function App({ user }) {
   const members = live ? team_.map(m => m.name) : MEMBERS;
   const [loading, setLoading] = useState(live), [loadError, setLoadError] = useState('');
   const saving = React.useRef(false);
-  const [team, setTeam] = useState(tabs[0]);
+  const [team, setTeam] = useState(tabs[0] || 'access');
+  const roles = user ? user.profileKeys : [SAMPLE_ROLE[team] || ADMIN];
+  const may = key => can(roles, key);
+  // A screen can be taken away while the person is on it.
+  useEffect(() => { if (live && team !== 'access' && !tabs.includes(team)) { setTeam(tabs[0] || 'access'); setSel(null); setCreating(false); } }, [tabs.join()]);
   const [sel, setSel] = useState(null);
   const [creating, setCreating] = useState(false);
   const [callNo, setCallNo] = useState(0);
@@ -1190,8 +1249,7 @@ function App({ user }) {
   const [notice, setNotice] = useState('');
   const [query, setQuery] = useState('');
   const [storageError, setStorageError] = useState(false);
-  const fitterOnly = live && tabs.join() === 'engineer';
-  const refresh = () => loadLive().then(d => { setTeam_(d.members); setDb({ cases: fitterOnly ? d.cases.filter(c => c.visits.some(v => partKey(v.fitter) === partKey(user.name))) : d.cases }); setLoadError(''); })
+  const refresh = () => loadLive().then(d => { setTeam_(d.members); setDb({ cases: live && ownCallsOnly(user.profileKeys) ? d.cases.filter(c => c.visits.some(v => partKey(v.fitter) === partKey(user.name))) : d.cases }); setLoadError(''); })
     .catch(e => setLoadError(e.message)).finally(() => setLoading(false));
   useEffect(() => { if (live) refresh(); }, []);
   // One save at a time, so a double tap cannot create two calls.
@@ -1293,6 +1351,7 @@ const [view, setView] = useState('To book');
         <div className="px-4 flex flex-wrap items-center gap-x-4">
           <h1 className="flex items-center gap-2 font-bold text-xl tracking-tight py-2"><Mark />Beacon</h1>
           <nav className="flex flex-wrap" aria-label="Team">{TEAMS.filter(t => tabs.includes(t[0])).map(([id, label]) => { const n = id === 'register' ? 0 : queueFor(id, db.cases).length; const on = team === id; return <button type="button" key={id} aria-current={on ? 'page' : undefined} onClick={() => switchTeam(id)} className={cx('flex items-center gap-2 min-h-[44px] px-3 text-sm font-bold', on ? cx(THEME[id].fill, THEME[id].on) : 'hover:bg-white')}><Shape team={id} size={12} className={on ? 'bg-current' : null} />{label}{n > 0 && <span>{n}</span>}</button>; })}</nav>
+          {isAdmin(user) && <button type="button" aria-current={team === 'access' ? 'page' : undefined} onClick={() => switchTeam('access')} className={cx('min-h-[44px] px-3 text-sm font-bold', team === 'access' ? 'bg-ink text-paper' : 'hover:bg-white')}>Access</button>}
           <Account user={user} />
         </div>
       </header>
@@ -1300,7 +1359,7 @@ const [view, setView] = useState('To book');
       {live && loading && <p className="px-6 py-2">Loading from Knack.</p>}
       {loadError && <p role="alert" className="bg-red text-white px-6 py-2">Could not load from Knack. {loadError} <button type="button" className="underline font-bold" onClick={refresh}>Try again</button></p>}
       {storageError && <p role="alert" className="bg-red text-white px-6 py-2">This device is out of storage. Changes will be lost if the page is closed.</p>}
-      {team === 'register' ? <Register cases={db.cases} open={id => { setTeam('tech'); open(id); }} /> : team === 'lead' && !current ? <TeamLead cases={db.cases} status={leadStatus} setStatus={setLeadStatus} team={leadTeam} setTeam={setLeadTeam} member={leadMember} setMember={setLeadMember} assign={assign} members={members} live={live} query={query} setQuery={setQuery} openCall={open} reset={reset} /> : (() => {
+      {team === 'access' ? <AccessPanel onSave={async next => { try { await saveAccess(next); await refresh(); setNotice('Access saved.'); return true; } catch (e) { setNotice(`Not saved. ${e.message}`); return false; } }} /> : team === 'register' ? <Register cases={db.cases} open={id => { setTeam('tech'); open(id); }} /> : team === 'lead' && !current ? <TeamLead cases={db.cases} status={leadStatus} setStatus={setLeadStatus} team={leadTeam} setTeam={setLeadTeam} member={leadMember} setMember={setLeadMember} assign={assign} canAssign={may('assign')} members={members} live={live} query={query} setQuery={setQuery} openCall={open} reset={reset} /> : (() => {
         const lead = team === 'lead';
         const kb = team === 'tech' || lead;
         const side = kb || team === 'installs';
@@ -1309,7 +1368,7 @@ const [view, setView] = useState('To book');
         return <div className={cx('p-3 grid gap-3 items-start', side ? 'md:grid-cols-[240px_minmax(0,1fr)] xl:grid-cols-[260px_minmax(0,1fr)_360px]' : 'md:grid-cols-[260px_minmax(0,1fr)]')}>
           <aside className={cx('min-w-0', 'md:sticky md:top-2 md:h-[calc(100vh-70px)] md:overflow-auto md:bg-white md:border-2 md:border-ink md:p-2', detail && 'hidden md:block')}>
             <div className="flex flex-col gap-2 mb-2">
-              {lead ? <Button variant="outline" size="sm" onClick={() => setSel(null)}>Back to all calls</Button> : kb && <Button variant="accent" size="sm" onClick={startCall}>New tech call</Button>}
+              {lead ? <Button variant="outline" size="sm" onClick={() => setSel(null)}>Back to all calls</Button> : may('newCall') && (team === 'tech' || !tabs.includes('tech')) && <Button variant="accent" size="sm" onClick={startCall}>New tech call</Button>}
               <input type="search" aria-label="Search all calls" placeholder="Search name, ref, postcode" className={cx(fieldCls, 'min-h-[36px] text-sm')} value={query} onChange={e => setQuery(e.target.value)} />
               {team === 'installs' && <div className="grid grid-cols-3 gap-1" role="group" aria-label="Filter calls">{Object.entries(views).map(([name, rows]) => <button type="button" key={name} aria-pressed={view === name} onClick={() => { setView(name); setSel(null); }} className={cx('min-h-[36px] border text-xs font-bold', view === name ? 'bg-ink text-paper border-ink' : 'bg-white border-line hover:border-ink')}>{name} {rows.length}</button>)}</div>}
               <p className="text-sm font-bold self-center whitespace-nowrap">{q ? list.length + ' found' : team === 'installs' && view !== 'To book' ? list.length + ' ' + view.toLowerCase() : list.length + (lead ? ' open' : ' waiting') + ', oldest first'}</p>
@@ -1328,7 +1387,7 @@ const [view, setView] = useState('To book');
           <main className={cx('min-w-0', !detail && 'hidden md:block')}>
             {detail && <Button variant="ghost" size="sm" className={"px-0 md:hidden"} onClick={() => { setSel(null); setCreating(false); setContext(null); }}>{lead ? 'Back to all calls' : 'Back to list'}</Button>}
             {creating ? <NewCall key={callNo} live={live} cases={db.cases} onContext={setContext} onCancel={() => { setCreating(false); setContext(null); }} onSave={create} onHandover={handover} /> :
-             current ? <CaseView onAmend={team === 'tech' || lead ? act : undefined} onProcure={(team === 'tech' || team === 'installs') && !lead ? () => procure(current) : undefined} key={current.id + current.stage + team} c={current} team={lead ? 'lead' : team} split={!side} cases={db.cases} act={act} saveDraft={k => { if (!live) return patch(current.id, { draft: k }); try { localStorage.setItem(draftKey(current.id), JSON.stringify(k)); } catch { setStorageError(true); } }} submit={submit} openSheet={() => setSheet(true)} /> :
+             current ? <CaseView may={may} onAmend={may('amend') && (team === 'tech' || lead || !tabs.includes('tech')) ? act : undefined} onProcure={may('procure') && (team === 'tech' || team === 'installs') ? () => procure(current) : undefined} key={current.id + current.stage + team} c={current} team={lead ? 'lead' : team} split={!side} cases={db.cases} act={act} saveDraft={k => { if (!live) return patch(current.id, { draft: k }); try { localStorage.setItem(draftKey(current.id), JSON.stringify(k)); } catch { setStorageError(true); } }} submit={submit} openSheet={() => setSheet(true)} /> :
              <Overview cases={db.cases} tabs={tabs} go={switchTeam} openCall={open} />}
           </main>
           {side && <>
