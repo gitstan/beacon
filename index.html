@@ -485,7 +485,7 @@ function DatesAction({ c, act }) {
       <input type="checkbox" className="w-5 h-5 accent-black" checked={has(s)} onChange={() => setPicked(p => has(s) ? p.filter(x => key(x) !== key(s)) : [...p, s])} />
       <span className="w-10">{s.window}</span><span className="flex-1">{s.fitter}{!canSignIn() && <span className="block text-sm text-mute font-normal">{VANS[s.fitter][0]}</span>}</span>{!canSignIn() && <span className="text-sm">{VANS[s.fitter][1]} miles</span>}</label></li>)}</ul>
     {picked.length > 0 && <ul className="flex flex-wrap gap-2">{picked.map(s => <li key={key(s)}><button type="button" className="min-h-[36px] px-3 border-2 border-ink text-sm" onClick={() => setPicked(p => p.filter(x => key(x) !== key(s)))} aria-label={'Remove ' + slotText(s)}>{slotText(s)} ×</button></li>)}</ul>}
-    <Button variant="accent" disabled={!picked.length} onClick={() => act({ proposed: picked, stage: 'confirm' }, `${picked.length} slot${picked.length > 1 ? 's' : ''} sent to Tech Support`)}>Send to Tech Support</Button></div>;
+    <Button variant="accent" disabled={!picked.length} onClick={() => act({ proposed: picked, moved: false, stage: 'confirm' }, `${picked.length} slot${picked.length > 1 ? 's' : ''} sent to Tech Support`)}>Send to Tech Support</Button></div>;
 }
 function ConfirmAction({ c, act }) {
   const [pick, setPick] = useState(''), [access, setAccess] = useState(c.access || ''), [note, setNote] = useState('');
@@ -493,12 +493,12 @@ function ConfirmAction({ c, act }) {
   const logged = outcome => ({ calls: [...(c.calls || []), { date: today(), time: new Date().toTimeString().slice(0, 5), outcome, note }] });
   const attempt = outcome => { act(logged(outcome), `Call: ${outcome.toLowerCase()}`); setNote(''); };
   return <div className="space-y-4"><p>Call <b>{c.name}</b> on <a className="underline font-bold" href={'tel:' + c.phone.replace(/\s/g, '')}>{c.phone}</a> and agree a slot.</p>
-    <Choice label="Slot the customer accepted" options={offered.map(slotText)} value={pick} onChange={setPick} />
+    {c.moved ? <p className="border-l-4 border-yellow pl-3"><b className="block">New date from Installations</b>{c.proposed.map(slotText).join('. ')}</p> : <Choice label="Slot the customer accepted" options={offered.map(slotText)} value={pick} onChange={setPick} />}
     <Field label="Access notes for the fitter" hint="Parking, keys, pets, who will be in."><Textarea value={access} onChange={setAccess} /></Field>
     <Field label="Call note" hint="Needed if no date suits. Say when the customer can do."><Input value={note} onChange={setNote} /></Field>
-    <div className="flex flex-wrap gap-3"><Button variant="accent" disabled={!pick} onClick={() => act({ ...logged('Date agreed'), access, agreed: offered.find(s => slotText(s) === pick), visits: [offered.find(s => slotText(s) === pick)], stage: 'visit' }, `Customer agreed ${pick}. Service call is live`)}>Customer agrees: make live</Button>
+    <div className="flex flex-wrap gap-3"><Button variant="accent" disabled={!c.moved && !pick} onClick={() => { const visits = c.moved ? c.proposed : [offered.find(s => slotText(s) === pick)]; act({ ...logged('Date agreed'), access, agreed: visits[0], visits, moved: false, stage: 'visit' }, `Customer agreed ${visits.map(slotText).join(', ')}. Service call is live`); }}>Customer agrees: make live</Button>
       <Button variant="outline" onClick={() => attempt('No answer')}>Log no answer</Button>
-      <Button variant="outline" disabled={!note.trim()} onClick={() => act({ ...logged('No date suits'), access, rejected: c.proposed, declineReason: note.trim(), proposed: [], stage: 'dates' }, 'Customer declined. Returned to Installations')}>No date suits</Button></div></div>;
+      <Button variant="outline" disabled={!note.trim()} onClick={() => act({ ...logged('No date suits'), access, rejected: c.proposed, declineReason: note.trim(), proposed: [], moved: false, stage: 'dates' }, 'Customer declined. Returned to Installations')}>No date suits</Button></div></div>;
 }
 function SecondVisit({ c, act }) {
   const [fitter, setFitter] = useState(''), [date, setDate] = useState('');
@@ -597,6 +597,7 @@ function Checklist({ c, act, saveDraft, submit }) {
   };
   if (!partsReady(c)) return <p><Badge tone="red">{c.partsStatus === 'hold' ? `Held for parts, due ${fmt(c.partsDate)}` : 'Warehouse has not issued parts yet'}</Badge></p>;
   return <div>
+    {c.fitterNote && <p className="border-l-4 border-yellow pl-3 mb-5 whitespace-pre-line"><b className="block">Note from Installations</b>{c.fitterNote}</p>}
     {c.access && <p className="border-l-4 border-yellow pl-3 mb-5"><b className="block">Access</b>{c.access}</p>}
     <nav className="grid grid-cols-4 mb-6" aria-label="Checklist pages">{PAGES.map((p, i) => <button type="button" key={p.title} onClick={() => setPage(i)} aria-current={i === page ? 'step' : undefined} className={cx('min-h-[52px] text-left border-t-4 pt-2', i === page ? 'border-red font-bold' : pageMissing(i, k).length ? 'border-line' : 'border-ink')}>{i + 1} {p.title}</button>)}</nav>
     <div className="space-y-6">
@@ -713,7 +714,7 @@ function Amend({ c, onSave }) {
   const save = () => {
     const changes = { fault: f.fault.trim(), needed: f.needed, remedy: f.remedy, chargeable: f.chargeable, access: f.access, internal: f.internal.trim(), parts, qty: f.qty };
     if (partsChanged) Object.assign(changes, { partsStatus: parts.length ? 'check' : 'none', partsDate: undefined, holdDate: undefined, releaseDate: undefined });
-    if (unbook) Object.assign(changes, { stage: 'dates', visits: [], proposed: [], agreed: undefined });
+    if (unbook) Object.assign(changes, { stage: 'dates', visits: [], proposed: [], moved: false, agreed: undefined });
     onSave(changes, `Ticket amended: ${changed.join(', ')}` + (unbook ? '. Dates removed, parts not in stock' : ''));
     setOpen(false);
   };
@@ -729,6 +730,56 @@ function Amend({ c, onSave }) {
     <Field label="Internal note" hint="Not shown to the installer."><Textarea value={f.internal} onChange={set('internal')} /></Field>
     {unbook && <p role="alert" className="border-l-4 border-red pl-3 font-bold">These parts are not in stock. Saving removes the offered or booked date and sends the call back to Installations.</p>}
     <div className="flex flex-wrap gap-3"><Button variant="accent" disabled={!changed.length || !f.fault.trim() || (f.remedy === 'Parts required' && !parts.length)} onClick={save}>Save changes</Button><Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button></div>
+  </section>;
+}
+
+// Installations: change offered or booked dates and fitter, and add notes, until the fitter submits.
+function InstallsAmend({ c, onSave }) {
+  const [open, setOpen] = useState(false);
+  const key = c.visits.length ? 'visits' : 'proposed';
+  const start = () => ({ slots: c[key].map(v => ({ ...v })), fitterNote: c.fitterNote || '', installNote: c.installNote || '' });
+  const [f, setF] = useState(start);
+  if (!open) return <Button variant="outline" size="sm" className="mt-3" onClick={() => { setF(start()); setOpen(true); }}>Amend ticket</Button>;
+  const set = (i, k) => v => setF(x => ({ ...x, slots: x.slots.map((slot, n) => n === i ? { ...slot, [k]: v } : slot) }));
+  const before = start(), title = key === 'visits' ? 'Booked visit' : 'Offered date';
+  const changed = [f.slots.some((v, i) => v.date !== before.slots[i].date) && 'date', f.slots.some((v, i) => v.window !== before.slots[i].window) && 'time', f.slots.some((v, i) => v.fitter !== before.slots[i].fitter) && 'fitter', f.fitterNote !== before.fitterNote && 'note for fitter', f.installNote !== before.installNote && 'internal note'].filter(Boolean);
+  const min = c.partsStatus === 'hold' && c.partsDate >= today() ? iso(new Date(new Date(c.partsDate).getTime() + 86400000)) : today();
+  const moved = f.slots.filter((v, i) => v.date !== before.slots[i].date);
+  const invalid = moved.some(v => !v.date || v.date < min) || f.slots.some(v => !v.fitter);
+  const reconfirm = key === 'visits' && f.slots.some((v, i) => v.date !== before.slots[i].date || v.window !== before.slots[i].window);
+  const save = () => {
+    const changes = { fitterNote: f.fitterNote.trim(), installNote: f.installNote.trim() };
+    if (f.slots.length) changes[key] = f.slots;
+    if (reconfirm) Object.assign(changes, { proposed: f.slots, visits: [], agreed: undefined, moved: true, stage: 'confirm' });
+    else if (key === 'visits' && f.slots.length) changes.agreed = f.slots[0];
+    onSave(changes, `Installations amended: ${changed.join(', ')}` + (reconfirm ? '. Sent to Tech Support to confirm with the customer' : ''));
+    setOpen(false);
+  };
+  return <section className="mt-3 border-2 border-ink bg-white p-4 space-y-4">
+    <h3 className="font-bold text-lg">Amend ticket {ticket(c.id)}</h3>
+    {f.slots.map((v, i) => <div key={i} className="grid sm:grid-cols-3 gap-3">
+      <Field label={`${title} ${f.slots.length > 1 ? i + 1 : ''}`}><Input type="date" min={min} value={v.date} onChange={set(i, 'date')} /></Field>
+      <Field label="Time"><Select value={v.window || ''} onChange={set(i, 'window')} options={['AM','PM']} /></Field>
+      <Field label="Fitter"><Select value={v.fitter} onChange={set(i, 'fitter')} options={[...new Set([...FITTERS, v.fitter])]} /></Field>
+    </div>)}
+    {!f.slots.length && <p className="text-sm text-mute">No dates offered yet. Offer them below.</p>}
+    <Field label="Note for the fitter" hint="Shown on the job sheet."><Textarea value={f.fitterNote} onChange={v => setF(x => ({ ...x, fitterNote: v }))} /></Field>
+    <Field label="Internal note" hint="Not shown to the fitter."><Textarea value={f.installNote} onChange={v => setF(x => ({ ...x, installNote: v }))} /></Field>
+    {moved.some(v => v.date && v.date < min) && <p role="alert" className="border-l-4 border-red pl-3 font-bold">The earliest date for this call is {fmt(min)}.</p>}
+    {reconfirm && <p className="border-l-4 border-yellow pl-3">Saving sends this call to Tech Support to confirm the new date with the customer.</p>}
+    <div className="flex flex-wrap gap-3"><Button variant="accent" disabled={!changed.length || invalid} onClick={save}>Save changes</Button><Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button></div>
+  </section>;
+}
+
+// Booked and offered visits from today, for planning.
+function FitterDiary({ cases, openCall }) {
+  const rows = cases.filter(c => ['confirm','visit'].includes(c.stage)).flatMap(c => (c.visits.length ? c.visits : c.proposed).map(v => ({ ...v, c, offered: !c.visits.length })))
+    .filter(r => r.date >= today()).sort((a, b) => a.date.localeCompare(b.date) || String(a.window).localeCompare(String(b.window)));
+  return <section className="bg-white border-2 border-ink p-3">
+    <h3 className="font-bold mb-2">Fitter diary</h3>
+    {!rows.length && <p className="text-sm">Nothing booked from today.</p>}
+    {[...new Set(rows.map(r => r.date))].map(date => <div key={date} className="mb-3"><h4 className="text-sm font-bold border-b-2 border-ink">{date === today() ? 'Today' : fmt(date)}</h4>
+      <ul>{rows.filter(r => r.date === date).map((r, i) => <li key={i}><button type="button" onClick={() => openCall(r.c.id)} className="w-full flex gap-2 text-left text-sm py-1 border-b border-line hover:bg-paper min-h-[36px]"><span className="w-8 shrink-0 font-bold">{r.window}</span><span className="flex-1">{r.fitter}<span className="block text-xs text-mute">{ticket(r.c.id)} {r.c.postcode}{r.offered ? ', offered' : ''}</span></span></button></li>)}</ul></div>)}
   </section>;
 }
 
@@ -751,6 +802,7 @@ function CaseView({ onAmend, onProcure, c, team, split, cases, act, saveDraft, s
     <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1"><h2 className="text-2xl font-bold tracking-tight">{c.name}</h2>{c.assignee && <Badge tone="blue">{c.assignee}</Badge>}<span className="text-mute">{ticket(c.id)} · {c.custRef}</span>{held && <Badge tone="red">Parts on hold</Badge>}{c.parent && <Badge tone="yellow">Repeat of {ticket(c.parent)}</Badge>}</div>
     {c.stage !== 'care' && !c.handover && <Rail c={c} />}
     {onAmend && (team === 'tech' || team === 'lead') && canAmend(c) && <Amend c={c} onSave={onAmend} />}
+    {team === 'installs' && ['dates','confirm','visit'].includes(c.stage) && <InstallsAmend c={c} onSave={act} />}
     {onProcure && ['dates','confirm'].includes(c.stage) && ['check','hold'].includes(c.partsStatus) && !c.partsDate && <div className="mt-3"><Procure parts={c.parts} qty={c.qty} requested={c.partsStatus === 'hold'} onProcure={onProcure} /></div>}
     <div className={cx(split && 'xl:grid xl:grid-cols-2 xl:gap-4 xl:items-start')}><div>
     <section className="mt-3 border-2 border-ink bg-white">
@@ -760,10 +812,11 @@ function CaseView({ onAmend, onProcure, c, team, split, cases, act, saveDraft, s
     </div><div>
     {c.handover ? <Section title="Reason for call"><p className="text-lg mb-4">{c.fault}</p><Facts rows={[['Phone', c.phone], ['Address', ` ${c.postcode}`]]} /></Section> : <Section title="Job sheet">
       <p className="text-lg mb-4 max-w-2xl whitespace-pre-line">{c.fault}</p>
-      <Facts rows={[['Product', c.model], ['Issue', c.issue], ['Needed', c.needed], ['Required', c.remedy || 'Not set'], ['Chargeable', c.chargeable], ['Parts expected', partList(c.parts, c.qty) || 'None'], ['Phone', c.phone], ['Address', `${c.address || ''} ${c.postcode}`], ['Installed', fmt(c.installDate)], ['Visit', c.visits.length ? c.visits.map(v => `${fmt(v.date)} ${v.window || ''} ${v.fitter}`).join(', ') : 'Not booked'], ['Access notes', c.access || 'None']]} />
+      <Facts rows={[['Product', c.model], ['Issue', c.issue], ['Needed', c.needed], ['Required', c.remedy || 'Not set'], ['Chargeable', c.chargeable], ['Parts expected', partList(c.parts, c.qty) || 'None'], ['Phone', c.phone], ['Address', `${c.address || ''} ${c.postcode}`], ['Installed', fmt(c.installDate)], ['Visit', c.visits.length ? c.visits.map(v => `${fmt(v.date)} ${v.window || ''} ${v.fitter}`).join(', ') : 'Not booked'], ['Access notes', c.access || 'None'], ['Note for the fitter', c.fitterNote || 'None']]} />
       {c.calls?.length > 0 && <div className="mt-5"><h4 className="font-bold mb-1">Customer calls</h4><ul className="text-sm border-t-2 border-ink">{[...c.calls].reverse().map((x, i) => <li key={i} className="flex flex-wrap gap-x-4 py-1 border-b border-line"><span className="text-mute">{fmt(x.date)} {x.time}</span><b>{x.outcome}</b><span>{x.note}</span></li>)}</ul></div>}
       {team !== 'installs' && c.diagnosis?.length > 0 && <details className="mt-4"><summary className="cursor-pointer font-bold">Phone diagnosis ({c.diagnosis.length} steps)</summary><ul className="mt-2 text-sm">{c.diagnosis.map(d => <li key={d} className="py-1 border-b border-line">{d}</li>)}</ul></details>}
     </Section>}
+    {['tech','lead','installs'].includes(team) && c.installNote && <Section title="Installations note"><p className="border-l-4 border-yellow pl-3 whitespace-pre-line">{c.installNote}</p><p className="text-sm text-mute mt-1">Not shown to the fitter.</p></Section>}
     {(team === 'tech' || team === 'lead') && c.internal && <Section title="Internal note"><p className="border-l-4 border-yellow pl-3 whitespace-pre-line">{c.internal}</p><p className="text-sm text-mute mt-1">Not shown to the installer.</p></Section>}
     {(team === 'tech' || team === 'lead') && CUSTOMERS.some(x => x.custRef === c.custRef) && <Section title="Customer record"><details><summary className="cursor-pointer font-bold">Orders, products and previous calls</summary><div className="mt-4"><CustomerRecord cust={CUSTOMERS.find(x => x.custRef === c.custRef)} cases={cases} /></div></details></Section>}
     {team !== 'installs' && c.check && <Section title="Customer documents"><Button variant="outline" onClick={openSheet}>Service Call Checklist {ticket(c.id)}</Button></Section>}
@@ -773,26 +826,28 @@ function CaseView({ onAmend, onProcure, c, team, split, cases, act, saveDraft, s
 }
 
 /* ---------- Register ---------- */
-const registerRow = c => ({
+const registerRow = c => { const rca = c.rca || {}; return {
+  'Call': ticket(c.id), 'Customer': c.name, 'Model': c.model,
   ...Object.fromEntries(c.visits.length && c.check ? autoFields(c) : []),
-  'Manufacturer': c.rca.manufacturer, 'Raising department': c.rca.dept, 'Repeat visit avoidable': c.rca.avoidable, 'Who should have paid': c.rca.payer,
-  'Cause': c.rca.cause, 'Charged': c.rca.charged, 'Component fault': c.rca.component, 'Person at fault': c.rca.person, 'Correctly diagnosed': c.rca.diagnosed,
-  'Supplier chargeback': c.rca.chargeback, 'Reason for repeat': c.rca.repeatReason, 'Comment': c.rca.comment,
-});
+  'Manufacturer': rca.manufacturer, 'Raising department': rca.dept, 'Repeat visit avoidable': rca.avoidable, 'Who should have paid': rca.payer,
+  'Cause': rca.cause, 'Charged': rca.charged, 'Component fault': rca.component, 'Person at fault': rca.person, 'Correctly diagnosed': rca.diagnosed,
+  'Supplier chargeback': rca.chargeback, 'Reason for repeat': rca.repeatReason, 'Comment': rca.comment,
+}; };
 function exportCsv(rows) {
   // Leading quote stops spreadsheet apps treating typed text as a formula.
   const cell = v => { let s = String(v ?? ''); if (/^[=+\-@]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
-  const head = Object.keys(rows[0]);
+  const head = [...new Set(rows.flatMap(Object.keys))];
   const csv = [head, ...rows.map(r => head.map(h => r[h]))].map(r => r.map(cell).join(',')).join('\r\n');
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv' })); a.download = `rca-${today()}.csv`; a.click(); URL.revokeObjectURL(a.href);
 }
 function Register({ cases, open }) {
-  const done = cases.filter(c => c.stage === 'closed' && c.rca);
+  const done = cases.filter(c => c.stage === 'closed');
+  const causeOf = c => c.rca?.cause || (c.remedy === 'Resolved on the phone' ? 'Resolved on the phone' : 'No review');
   return <main className="p-3">
     <div className="flex flex-wrap justify-between items-end gap-4 border-b-2 border-ink pb-4"><h2 className="text-3xl font-bold tracking-tight">RCA register</h2><Button variant="outline" disabled={!done.length} onClick={() => exportCsv(done.map(registerRow))}>Export CSV</Button></div>
-    {!done.length ? <p className="py-8">No reviewed calls yet. Calls appear here once Tech Support confirms the root cause.</p> :
+    {!done.length ? <p className="py-8">No closed calls yet.</p> :
     <div className="overflow-x-auto"><table className="w-full text-left"><thead><tr className="border-b border-ink">{['Call','S/C date','Customer','Model','Cause','Charged','Paid by'].map(h => <th key={h} className="py-2 pr-4 text-sm">{h}</th>)}</tr></thead>
-      <tbody>{done.map(c => <tr key={c.id} className="border-b border-line"><td className="py-2 pr-4"><button type="button" className="underline font-bold min-h-[36px]" onClick={() => open(c.id)}>{ticket(c.id)}</button></td><td className="pr-4">{fmt(scDate(c))}</td><td className="pr-4">{c.name}</td><td className="pr-4">{c.model}</td><td className="pr-4">{c.rca.cause}</td><td className="pr-4">{c.rca.charged}</td><td>{c.rca.payer}</td></tr>)}</tbody></table></div>}
+      <tbody>{done.map(c => <tr key={c.id} className="border-b border-line"><td className="py-2 pr-4"><button type="button" className="underline font-bold min-h-[36px]" onClick={() => open(c.id)}>{ticket(c.id)}</button></td><td className="pr-4">{fmt(scDate(c))}</td><td className="pr-4">{c.name}</td><td className="pr-4">{c.model}</td><td className="pr-4">{causeOf(c)}</td><td className="pr-4">{c.rca?.charged}</td><td>{c.rca?.payer}</td></tr>)}</tbody></table></div>}
   </main>;
 }
 
@@ -809,12 +864,12 @@ const handlerOf = c => {
 };
 // New: received today, or nobody has been assigned yet.
 const statusOf = c => c.stage === 'closed' ? 'Resolved' : c.raised === today() || !c.assignee ? 'New' : c.stage === 'rca' ? 'RCA' : 'Open';
-const STATUSES = [['All','Every call'],['New','Today or unassigned'],['Open','In progress'],['RCA','Awaiting review'],['Resolved','Closed']];
+const STATUSES = [['All','Every open call'],['New','Today or unassigned'],['Open','In progress'],['RCA','Awaiting review'],['Resolved','Closed']];
 const teamName = id => TEAMS.find(t => t[0] === id)?.[1];
 
 function TeamLead({ members, live, cases, status, setStatus, team, setTeam, member, setMember, assign, query, setQuery, openCall, reset }) {
   const q = query.trim().toLowerCase();
-  const inStatus = cases.filter(c => status === 'All' || statusOf(c) === status);
+  const inStatus = cases.filter(c => status === 'All' ? c.stage !== 'closed' : statusOf(c) === status);
   const rows = inStatus.filter(c => (team === 'All' || handlerOf(c) === team) && (member === 'All' || (c.assignee || 'Unassigned') === member) && (!q || [c.id, ticket(c.id), c.name, c.custRef, c.postcode, c.model, c.issue, c.assignee].join(' ').toLowerCase().includes(q)))
     .sort((a, b) => (a.stage === 'closed') - (b.stage === 'closed') || a.raised.localeCompare(b.raised) || a.id - b.id);
   const note = c => [c.stage === 'dates' && partsBlocked(c) ? 'Waiting for stock' : stageOf(c).label,
@@ -822,7 +877,7 @@ function TeamLead({ members, live, cases, status, setStatus, team, setTeam, memb
     c.stage === 'visit' && `Visit ${fmt(scDate(c))}`, c.parent && `Repeat of ${ticket(c.parent)}`].filter(Boolean).join(' · ');
   return <main className="p-3 space-y-3">
     <div className="grid grid-cols-2 sm:grid-cols-5 gap-2" role="group" aria-label="Filter by status">{STATUSES.map(([id, hint]) => <button type="button" key={id} aria-pressed={status === id} onClick={() => setStatus(id)} className={cx('text-left border-2 border-ink px-3 py-2', status === id ? 'bg-ink text-paper' : 'bg-white hover:bg-paper')}>
-      <span className="block text-2xl font-bold leading-none">{id === 'All' ? cases.length : cases.filter(c => statusOf(c) === id).length}</span><span className="block text-sm font-bold">{id}</span><span className="block text-xs">{hint}</span></button>)}</div>
+      <span className="block text-2xl font-bold leading-none">{cases.filter(c => id === 'All' ? c.stage !== 'closed' : statusOf(c) === id).length}</span><span className="block text-sm font-bold">{id}</span><span className="block text-xs">{hint}</span></button>)}</div>
     <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filter by team"><span className="text-sm font-bold">With team</span>
       {['All','tech','installs','warehouse','engineer','care'].map(id => <button type="button" key={id} aria-pressed={team === id} onClick={() => setTeam(id)} className={cx('flex items-center gap-2 min-h-[36px] px-3 border text-sm font-bold', team === id ? 'bg-ink text-paper border-ink' : 'bg-white border-line hover:border-ink')}>
         {id !== 'All' && <Shape team={id} size={12} />}{id === 'All' ? 'All teams' : teamName(id)}<span>{id === 'All' ? inStatus.length : inStatus.filter(c => handlerOf(c) === id).length}</span></button>)}
@@ -1001,11 +1056,33 @@ async function findCustomers(postcode) {
   const flat = squash(postcode), spaced = `${flat.slice(0, -3)} ${flat.slice(-3)}`;
   const list = ['field_64', 'field_18'].flatMap(field => [spaced, flat].map(value => ({ field, operator: 'is', value })));
   const data = await knackFetch(`${LEADS}?rows_per_page=50&filters=${rules('or', list)}`);
-  return data.records.map(toCustomer);
+  return Promise.all(data.records.map(toCustomer).map(withProducts));
+}
+
+const get = (object, list) => knackFetch(`/v1/objects/${object}/records?rows_per_page=1000${list ? `&filters=${rules('or', list)}` : ''}`);
+// Models kept in the Knack Products table are added to the app's product lists.
+async function loadProducts() {
+  const data = await get('object_14');
+  return Object.fromEntries(data.records.map(r => {
+    const model = r.field_233_raw, group = PRODUCTS[r.field_234_raw] ? r.field_234_raw : 'Other';
+    if (model && !PRODUCTS[group].models.includes(model)) PRODUCTS[group].models.push(model);
+    return [r.id, { model, group }];
+  }));
+}
+async function withProducts(cust) {
+  const orders = (await get('object_13', [{ field: 'field_397', operator: 'is', value: cust.id }])).records;
+  if (!orders.length) return cust;
+  const [known, installed] = await Promise.all([loadProducts(), get('object_15', orders.map(o => ({ field: 'field_398', operator: 'is', value: o.id })))]);
+  const products = installed.records.map(r => {
+    const link = r.field_399_raw?.[0] || {}, match = known[link.id] || { model: link.identifier || 'Unknown product', group: 'Other' };
+    const order = orders.find(o => o.id === linked(r.field_398_raw)) || {};
+    return { product: match.group, model: match.model, room: r.field_242_raw || '', orderRef: order.field_225_raw || '', orderDate: isoOf(order.field_226_raw) || '', installDate: isoOf(r.field_243_raw) || '', fitter: r.field_400_raw?.[0]?.identifier || '' };
+  });
+  return { ...cust, products };
 }
 
 // Bookings, parts, call log and history travel together in one Knack field (Booking Data).
-const BOOKING = ['internal', 'fault', 'needed', 'remedy', 'chargeable', 'parts', 'qty', 'partsStatus', 'partsDate', 'holdDate', 'releaseDate', 'proposed', 'visits', 'calls', 'access', 'agreed', 'rejected', 'declineReason', 'history', 'check', 'rca', 'closed', 'parent'];
+const BOOKING = ['internal', 'fault', 'needed', 'remedy', 'chargeable', 'parts', 'qty', 'partsStatus', 'partsDate', 'holdDate', 'releaseDate', 'proposed', 'visits', 'calls', 'access', 'agreed', 'rejected', 'declineReason', 'history', 'check', 'rca', 'closed', 'parent', 'fitterNote', 'installNote', 'moved'];
 const composeNotes = (fault, diagnosis = [], parts = [], qty = {}) => [fault, diagnosis.length ? `Phone diagnosis:\n${diagnosis.join('\n')}` : '', parts.length ? `Parts: ${parts.map(n => `${n} x${qty[n] || 1}`).join('; ')}` : ''].filter(Boolean).join('\n\n');
 const PARTS_STATUS = { check: 'To check', allocated: 'Allocated', none: 'Not needed', hold: 'On hold' };
 const pack = data => encodeURIComponent(JSON.stringify(data));
@@ -1064,6 +1141,7 @@ function toCase(r, cust = {}, members) {
 
 async function loadLive() {
   const [team, calls, parts] = await Promise.all([knackFetch(`${TEAM}?rows_per_page=100`), knackFetch(`${CALLS}?rows_per_page=1000`), knackFetch('/v1/objects/object_19/records?rows_per_page=1000')]);
+  await loadProducts().catch(() => {});
   const fitters = await knackFetch('/v1/objects/object_33/records?rows_per_page=100').catch(() => ({ records: [] }));
   const names = fitters.records.map(r => [r.field_488_raw?.first, r.field_488_raw?.last].filter(Boolean).join(' ')).filter(Boolean);
   if (names.length) FITTERS.splice(0, FITTERS.length, ...names);
@@ -1082,7 +1160,7 @@ const saveCall = (values, rec) => knackFetch(rec ? `${CALLS}/${rec}` : CALLS, { 
 const newCallValues = (f, diagnosis, resolved) => ({
   field_401: [f.customerId], field_252: 'Tech Support', field_253: resolved ? 'Closed' : 'Waiting for dates', field_254: f.issue, field_459: f.model,
   field_255: [f.fault, diagnosis.length ? `Phone diagnosis:\n${diagnosis.join('\n')}` : '', f.parts.length ? `Parts: ${f.parts.map(n => `${n} x${f.qty[n] || 1}`).join('; ')}` : ''].filter(Boolean).join('\n\n'),
-  field_484: f.internal, field_483: pack({ internal: f.internal, holdDate: f.procure ? today() : undefined, history: [{ date: today(), text: resolved ? 'Resolved on the phone' : 'Date requested from Installations' + (f.procure ? '. Warehouse asked to procure parts' : '') }] }),
+  field_484: f.internal, field_483: pack({ internal: f.internal, installDate: f.installDate, installer: f.installer, holdDate: f.procure ? today() : undefined, history: [{ date: today(), text: resolved ? 'Resolved on the phone' : 'Date requested from Installations' + (f.procure ? '. Warehouse asked to procure parts' : '') }] }),
   field_256: resolved ? '' : f.remedy, field_257: f.needed, field_258: f.chargeable, field_259: resolved || !f.parts.length ? 'Not needed' : f.procure ? 'On hold' : 'To check', field_426: resolved,
 });
 
@@ -1125,9 +1203,14 @@ function App({ user }) {
   };
   useEffect(() => { if (!live) try { localStorage.setItem(KEY, JSON.stringify(db)); setStorageError(false); } catch { setStorageError(true); } }, [db]);
 
-  const queue = queueFor(team, db.cases);
+const [view, setView] = useState('To book');
+  const byRaised = (a, b) => a.raised.localeCompare(b.raised) || a.id - b.id;
+  // Closed calls leave the day to day lists. Installations has its own Closed filter.
+  const open_ = db.cases.filter(c => c.stage !== 'closed');
+  const views = { 'To book': queueFor('installs', db.cases), 'Booked': open_.filter(c => ['confirm','visit'].includes(c.stage) && !needsSecondVisit(c)).sort(byRaised), 'Closed': db.cases.filter(c => c.stage === 'closed').sort((a, b) => byRaised(b, a)) };
+  const queue = team === 'installs' ? views[view] : queueFor(team, db.cases);
   const q = query.trim().toLowerCase();
-  const list = q ? db.cases.filter(c => [c.id, ticket(c.id), c.name, c.custRef, c.postcode].join(' ').toLowerCase().includes(q)) : team === 'lead' ? db.cases.filter(c => c.stage !== 'closed').sort((a, b) => a.raised.localeCompare(b.raised) || a.id - b.id) : queue;
+  const list = q ? (team === 'installs' && view === 'Closed' ? views.Closed : open_).filter(c => [c.id, ticket(c.id), c.name, c.custRef, c.postcode].join(' ').toLowerCase().includes(q)) : team === 'lead' ? db.cases.filter(c => c.stage !== 'closed').sort((a, b) => a.raised.localeCompare(b.raised) || a.id - b.id) : queue;
   const current = db.cases.find(c => c.id === sel);
   const patch = (id, changes, text) => setDb(d => ({ ...d, cases: d.cases.map(c => c.id === id ? { ...c, ...changes, history: text ? [...c.history, { date: today(), text }] : c.history } : c) }));
   const assign = (id, name) => live ? send(async () => {
@@ -1148,7 +1231,7 @@ function App({ user }) {
     const text = `Warehouse asked to procure ${shortParts(c.parts, c.qty).join(', ')}`;
     change(c, { partsStatus: 'hold', holdDate: today() }, text);
   };
-  const switchTeam = t => { if (live) refresh(); setTeam(t); setSel(null); setCreating(false); setNotice(''); setQuery(''); };
+  const switchTeam = t => { if (live) refresh(); setTeam(t); setSel(null); setCreating(false); setNotice(''); setQuery(''); setView('To book'); };
 
   const saveNew = (values, what) => send(async () => {
     const made = await saveCall(values);
@@ -1220,13 +1303,16 @@ function App({ user }) {
       {team === 'register' ? <Register cases={db.cases} open={id => { setTeam('tech'); open(id); }} /> : team === 'lead' && !current ? <TeamLead cases={db.cases} status={leadStatus} setStatus={setLeadStatus} team={leadTeam} setTeam={setLeadTeam} member={leadMember} setMember={setLeadMember} assign={assign} members={members} live={live} query={query} setQuery={setQuery} openCall={open} reset={reset} /> : (() => {
         const lead = team === 'lead';
         const kb = team === 'tech' || lead;
+        const side = kb || team === 'installs';
+        const sideName = kb ? 'FAQ' : 'Diary';
         const detail = current || creating;
-        return <div className={cx('p-3 grid gap-3 items-start', kb ? 'md:grid-cols-[240px_minmax(0,1fr)] xl:grid-cols-[260px_minmax(0,1fr)_360px]' : 'md:grid-cols-[260px_minmax(0,1fr)]')}>
+        return <div className={cx('p-3 grid gap-3 items-start', side ? 'md:grid-cols-[240px_minmax(0,1fr)] xl:grid-cols-[260px_minmax(0,1fr)_360px]' : 'md:grid-cols-[260px_minmax(0,1fr)]')}>
           <aside className={cx('min-w-0', 'md:sticky md:top-2 md:h-[calc(100vh-70px)] md:overflow-auto md:bg-white md:border-2 md:border-ink md:p-2', detail && 'hidden md:block')}>
             <div className="flex flex-col gap-2 mb-2">
               {lead ? <Button variant="outline" size="sm" onClick={() => setSel(null)}>Back to all calls</Button> : kb && <Button variant="accent" size="sm" onClick={startCall}>New tech call</Button>}
               <input type="search" aria-label="Search all calls" placeholder="Search name, ref, postcode" className={cx(fieldCls, 'min-h-[36px] text-sm')} value={query} onChange={e => setQuery(e.target.value)} />
-              <p className="text-sm font-bold self-center whitespace-nowrap">{q ? `${list.length} found` : `${list.length} ${lead ? "open" : "waiting"}, oldest first`}</p>
+              {team === 'installs' && <div className="grid grid-cols-3 gap-1" role="group" aria-label="Filter calls">{Object.entries(views).map(([name, rows]) => <button type="button" key={name} aria-pressed={view === name} onClick={() => { setView(name); setSel(null); }} className={cx('min-h-[36px] border text-xs font-bold', view === name ? 'bg-ink text-paper border-ink' : 'bg-white border-line hover:border-ink')}>{name} {rows.length}</button>)}</div>}
+              <p className="text-sm font-bold self-center whitespace-nowrap">{q ? list.length + ' found' : team === 'installs' && view !== 'To book' ? list.length + ' ' + view.toLowerCase() : list.length + (lead ? ' open' : ' waiting') + ', oldest first'}</p>
             </div>
             <ul className="border-t-2 border-ink">{list.map(c => <li key={c.id}><button type="button" onClick={() => { open(c.id); setNotice(''); }} aria-current={sel === c.id || undefined} className={cx('w-full flex text-left border-b border-line', sel === c.id ? 'bg-ink text-paper' : 'bg-white hover:bg-paper')}>
               <span className={cx('w-9 shrink-0 flex items-center justify-center text-sm font-bold', THEME[stageOf(c).team || 'register'].fill, THEME[stageOf(c).team || 'register'].on)} title="Days open">{daysBetween(c.raised, today())}d</span>
@@ -1236,21 +1322,21 @@ function App({ user }) {
                 <span className="block text-xs truncate font-bold">{c.stage === 'dates' && partsBlocked(c) ? 'Waiting for stock' : stageOf(c).label}{c.partsStatus === 'hold' ? ' · On hold' : ''}{c.stage === 'visit' ? ` · ${scDate(c) === today() ? 'Today' : fmt(scDate(c))}` : ''}{c.assignee ? ` · ${c.assignee}` : ''}{c.parent ? ' · Repeat' : ''}</span>
               </span>
             </button></li>)}</ul>
-            {!list.length && <p className="py-2 text-sm">{q ? 'No call matches that search.' : 'Nothing waiting for your team.'}</p>}
+            {!list.length && <p className="py-2 text-sm">{q ? 'No call matches that search.' : team === 'installs' && view !== 'To book' ? 'No ' + view.toLowerCase() + ' calls.' : 'Nothing waiting for your team.'}</p>}
             {!live && <Button variant="ghost" size="sm" className="mt-2 px-0" onClick={reset}>Reset sample data</Button>}
           </aside>
           <main className={cx('min-w-0', !detail && 'hidden md:block')}>
             {detail && <Button variant="ghost" size="sm" className={"px-0 md:hidden"} onClick={() => { setSel(null); setCreating(false); setContext(null); }}>{lead ? 'Back to all calls' : 'Back to list'}</Button>}
             {creating ? <NewCall key={callNo} live={live} cases={db.cases} onContext={setContext} onCancel={() => { setCreating(false); setContext(null); }} onSave={create} onHandover={handover} /> :
-             current ? <CaseView onAmend={team === 'tech' || lead ? act : undefined} onProcure={(team === 'tech' || team === 'installs') && !lead ? () => procure(current) : undefined} key={current.id + current.stage + team} c={current} team={lead ? 'lead' : team} split={!kb} cases={db.cases} act={act} saveDraft={k => { if (!live) return patch(current.id, { draft: k }); try { localStorage.setItem(draftKey(current.id), JSON.stringify(k)); } catch { setStorageError(true); } }} submit={submit} openSheet={() => setSheet(true)} /> :
+             current ? <CaseView onAmend={team === 'tech' || lead ? act : undefined} onProcure={(team === 'tech' || team === 'installs') && !lead ? () => procure(current) : undefined} key={current.id + current.stage + team} c={current} team={lead ? 'lead' : team} split={!side} cases={db.cases} act={act} saveDraft={k => { if (!live) return patch(current.id, { draft: k }); try { localStorage.setItem(draftKey(current.id), JSON.stringify(k)); } catch { setStorageError(true); } }} submit={submit} openSheet={() => setSheet(true)} /> :
              <Overview cases={db.cases} tabs={tabs} go={switchTeam} openCall={open} />}
           </main>
-          {kb && <>
-            <aside aria-label="Knowledge base" className={cx(faqOpen ? 'fixed inset-y-0 right-0 z-10 w-[min(380px,100%)] overflow-auto bg-paper p-2 border-l-4 border-ink' : 'hidden', 'xl:block xl:w-auto xl:border-0 xl:p-0 xl:sticky xl:top-2 xl:h-[calc(100vh-70px)]', 'overflow-auto')}>
-              {faqOpen && <Button size="sm" className={"mb-2 xl:hidden"} onClick={() => setFaqOpen(false)}>Close FAQ</Button>}
-              <Knowledge context={creating ? context : current ? { issue: current.issue, product: current.product } : null} />
+          {side && <>
+            <aside aria-label={kb ? 'Knowledge base' : 'Fitter diary'} className={cx(faqOpen ? 'fixed inset-y-0 right-0 z-10 w-[min(380px,100%)] overflow-auto bg-paper p-2 border-l-4 border-ink' : 'hidden', 'xl:block xl:w-auto xl:border-0 xl:p-0 xl:sticky xl:top-2 xl:h-[calc(100vh-70px)]', 'overflow-auto')}>
+              {faqOpen && <Button size="sm" className={"mb-2 xl:hidden"} onClick={() => setFaqOpen(false)}>Close {sideName}</Button>}
+              {kb ? <Knowledge context={creating ? context : current ? { issue: current.issue, product: current.product } : null} /> : <FitterDiary cases={db.cases} openCall={id => { open(id); setFaqOpen(false); }} />}
             </aside>
-            {!faqOpen && <button type="button" onClick={() => setFaqOpen(true)} className={"xl:hidden fixed bottom-4 right-4 z-10 min-h-[48px] px-5 bg-ink text-paper font-bold border-2 border-paper"}>FAQ</button>}
+            {!faqOpen && <button type="button" onClick={() => setFaqOpen(true)} className={"xl:hidden fixed bottom-4 right-4 z-10 min-h-[48px] px-5 bg-ink text-paper font-bold border-2 border-paper"}>{sideName}</button>}
           </>}
         </div>;
       })()}
