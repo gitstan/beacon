@@ -64,6 +64,12 @@ const TEAM_LEAD = 'Team Lead';
 const MEMBERS = [TEAM_LEAD,'Technician 1','Technician 2','Technician 3','Technician 4','Technician 5','Technician 6'];
 const FITTERS = ['Fitter A','Fitter B','Fitter C','Fitter D'];
 const VANS = { 'Fitter A': ['Van 3', 4], 'Fitter B': ['Van 7', 9], 'Fitter C': ['Van 9', 15], 'Fitter D': ['Van 14', 22] };
+// Options exactly as on the Service Call Checklist.
+const WORK_TYPES = ['Electrical','Plumbing','Both'];
+const FAULT_CATEGORIES = ['Product Fault','Installation Fault','Electrical Supply','Plumbing Issue','User/Programming','External/Other'];
+const WORK_DONE = ['Repair Completed','Parts Replaced','Adjustment Made','System Reset','Installation Corrected','Further Visit Required','No Repair Required'];
+const ROOT_CAUSES = ['Product','Installation','Electrical Supply','Plumbing','Customer Use','Unknown-Further Investigation'];
+const RESPONSIBILITY = ['Fischer','Installer/Contractor','Supplier/Manufacturer','Customer','Not Applicable'];
 const OUTCOMES = ['Fully Operational','Temporarily Operational','Further Parts Required','Further Visit Required','Unable to Repair'];
 
 const HEATER_STEPS = [
@@ -130,35 +136,35 @@ function workingDays(from) {
   return out;
 }
 const scDate = c =>(c.visits || []).map(v => v.date).sort().pop() || '';
-const inWarranty = c => c.heatcare || age(c.installDate, scDate(c) || today()).months < 24;
+const inWarranty = c => c.heatcare ? true : !c.installDate ? null : age(c.installDate, scDate(c) || today()).months < 24;
 
 function suggest(c) {
   const k = c.check, w = inWarranty(c), months = age(c.installDate, scDate(c)).months;
   let cause = '';
   if (k.rootCause === 'Installation') cause = k.faultCategory === 'Plumbing Issue' ? 'Installer issue Plumbing / Leak' : k.faultCategory === 'Electrical Supply' ? 'Installer issue Electrical' : 'Installer issue';
   else if (k.rootCause === 'Customer Use') cause = 'Customer';
-  else if (k.rootCause !== 'Unknown') cause = !w ? 'Out of warranty' : k.rootCause === 'Product' ? 'Under Warranty Internal product repair' : 'Under warranty issue Plumbing / Electrics external to unit';
-  let charged;
+  else if (w !== null && !k.rootCause.startsWith('Unknown')) cause = !w ? 'Out of warranty' : k.rootCause === 'Product' ? 'Under Warranty Internal product repair' : 'Under warranty issue Plumbing / Electrics external to unit';
+  let charged = '';
   if (k.chargedParts === 'Yes') charged = 'Yes, parts charged on visit';
   else if (c.chargeable === 'Customer damage') charged = 'Yes, customer damage';
   else if (c.chargeable === 'Customer use or programming') charged = 'Yes, customer use';
-  else if (c.chargeable === 'Out of warranty' || !w) charged = 'Yes, out of warranty';
-  else charged = c.heatcare && months >= 24 ? 'No, HeatCare' : months < 12 ? 'No, 1st year warranty' : 'No, 2nd year warranty';
+  else if (c.chargeable === 'Out of warranty' || w === false) charged = 'Yes, out of warranty';
+  else if (w !== null) charged = c.heatcare && months >= 24 ? 'No, HeatCare' : months < 12 ? 'No, 1st year warranty' : 'No, 2nd year warranty';
   return {
     cause, charged,
     component: k.partsUsed.length ? k.partsUsed.join(', ') : 'None',
-    person: k.rootCause === 'Installation' || k.responsibility === 'Installer' ? c.installer : 'Not applicable',
+    person: k.rootCause === 'Installation' || k.responsibility?.startsWith('Installer') ? c.installer : 'Not applicable',
     diagnosed: k.asDescribed === 'Yes' ? 'Yes' : 'No',
-    avoidable: k.avoidable, payer: k.responsibility, dept: c.raisedBy, manufacturer: c.manufacturer,
+    avoidable: k.avoidable, payer: { 'Installer/Contractor': 'Installer' }[k.responsibility] || k.responsibility, dept: c.raisedBy, manufacturer: c.manufacturer,
     chargeback: '', repeatReason: '', comment: '',
   };
 }
 const autoFields = c => [
   ['S/C date', fmt(scDate(c))], ['Ticket raised', fmt(c.raised)], ['Days between', daysBetween(c.raised, scDate(c))],
-  ['Install date', fmt(c.installDate)], ['Product age', age(c.installDate, scDate(c)).text], ['CustRef', c.custRef],
+  ['Install date', fmt(c.installDate)], ['Product age', c.installDate ? age(c.installDate, scDate(c)).text : ''], ['CustRef', c.custRef],
   ['Customer', c.name], ['Postcode', c.postcode], ['Type', 'Service Call'],
   ['Result', c.check.outcome === 'Fully Operational' ? 'Completed' : c.check.outcome === 'Unable to Repair' ? 'Incomplete' : 'Complete-Rebook'],
-  ['Product', c.product], ['Model', c.model], ['In warranty', inWarranty(c) ? 'Yes' : 'No'],
+  ['Product', c.product], ['Model', c.model], ['In warranty', { true: 'Yes', false: 'No' }[inWarranty(c)] || 'Not known'],
   ['Attended', [...new Set(c.visits.map(v => v.fitter))].join(', ')],
 ];
 
@@ -467,7 +473,7 @@ function DatesAction({ c, act }) {
   const days = workingDays(held ? c.partsDate : null);
   const [day, setDay] = useState(days[0]);
   const key = s => s.date + s.window + s.fitter;
-  const slots = FITTERS.flatMap(fitter => ['AM','PM'].map(window => ({ date: day, window, fitter }))).sort((a, b) => VANS[a.fitter][1] - VANS[b.fitter][1]);
+  const slots = FITTERS.flatMap(fitter => ['AM','PM'].map(window => ({ date: day, window, fitter }))).sort((a, b) => (VANS[a.fitter]?.[1] ?? 0) - (VANS[b.fitter]?.[1] ?? 0));
   const has = s => picked.some(p => key(p) === key(s));
   if (partsBlocked(c)) return <p><Badge tone="red">{c.partsStatus === 'hold' ? 'Warehouse asked to procure. Waiting for a delivery date' : 'Parts not in stock. No date can be given'}</Badge></p>;
   const parts = c.partsStatus === 'allocated' ? ['Parts ready', 'blue'] : c.partsStatus === 'none' ? ['No parts needed', 'blue'] : held ? [`Parts due ${fmt(c.partsDate)}`, 'red'] : ['Parts in stock', 'blue'];
@@ -533,7 +539,7 @@ function RcaAction({ c, act }) {
       <Field label="Component fault"><Input value={r.component} onChange={up('component')} /></Field>
       <Field label="Person at fault" hint={r.person !== 'Not applicable' ? 'Check whether charges apply.' : null}><Input value={r.person} onChange={up('person')} /></Field>
       <Field label="Correctly diagnosed"><Select value={r.diagnosed} onChange={up('diagnosed')} options={['Yes','No','Partly']} /></Field>
-      <Field label="Who should have paid"><Select value={r.payer} onChange={up('payer')} options={PAYERS} /></Field>
+      <Field label="Who should have paid"><Select value={r.payer} onChange={up('payer')} options={[...new Set([...PAYERS, r.payer].filter(Boolean))]} /></Field>
       <Field label="Repeat visit avoidable"><Select value={r.avoidable} onChange={up('avoidable')} options={['Yes','No']} /></Field>
       <Field label="Raising department"><Select value={r.dept} onChange={up('dept')} options={DEPTS} /></Field>
       <Field label="Manufacturer"><Select value={r.manufacturer} onChange={up('manufacturer')} options={MANUFACTURERS} /></Field>
@@ -556,6 +562,9 @@ function CareAction({ c, act }) {
 }
 
 /* ---------- Engineer checklist (iPad) ---------- */
+// Signed in, an unfinished checklist is kept on the iPad until it is submitted.
+const draftKey = id => `beacon-draft-${id}`;
+const storedDraft = id => { try { return JSON.parse(localStorage.getItem(draftKey(id))); } catch { return null; } };
 const shrink = file => new Promise((res, rej) => {
   const img = new Image(), url = URL.createObjectURL(file);
   img.onload = () => { const k = Math.min(1, 900 / Math.max(img.width, img.height)), el = document.createElement('canvas'); el.width = img.width * k; el.height = img.height * k; el.getContext('2d').drawImage(img, 0, 0, el.width, el.height); URL.revokeObjectURL(url); res(el.toDataURL('image/jpeg', 0.7)); };
@@ -574,7 +583,7 @@ function pageMissing(i, k) {
   return m;
 }
 function Checklist({ c, act, saveDraft, submit }) {
-  const [k, set] = useState(() => c.draft || { workType: c.needed, reason: c.issue, work: [], partsUsed: [], photos: {} });
+  const [k, set] = useState(() => c.draft || storedDraft(c.id) || { workType: c.needed, reason: c.issue, work: [], partsUsed: [], photos: {} });
   const [page, setPage] = useState(0);
   const [error, setError] = useState('');
   useEffect(() => { saveDraft(k); }, [k]);
@@ -592,15 +601,15 @@ function Checklist({ c, act, saveDraft, submit }) {
     <nav className="grid grid-cols-4 mb-6" aria-label="Checklist pages">{PAGES.map((p, i) => <button type="button" key={p.title} onClick={() => setPage(i)} aria-current={i === page ? 'step' : undefined} className={cx('min-h-[52px] text-left border-t-4 pt-2', i === page ? 'border-red font-bold' : pageMissing(i, k).length ? 'border-line' : 'border-ink')}>{i + 1} {p.title}</button>)}</nav>
     <div className="space-y-6">
       {page === 0 && <>
-        <Choice label="Type of work" options={['Electrical','Plumbing','Both']} value={k.workType} onChange={up('workType')} />
+        <Choice label="Type of work" options={WORK_TYPES} value={k.workType} onChange={up('workType')} />
         <Choice label="Reason for visit" options={ISSUES} value={k.reason} onChange={up('reason')} />
         <Choice label="Fault found" options={['Yes','No']} value={k.faultFound} onChange={up('faultFound')} />
-        <Choice label="Fault category" options={['Product Fault','Installation Fault','Electrical Supply','Plumbing Issue','User/Programming','External/Other']} value={k.faultCategory} onChange={up('faultCategory')} />
+        <Choice label="Fault category" options={FAULT_CATEGORIES} value={k.faultCategory} onChange={up('faultCategory')} />
         <Field label="Fault description"><Textarea value={k.faultText} onChange={up('faultText')} /></Field>
         <Choice label="Was the fault as described on the job sheet?" options={['Yes','No']} value={k.asDescribed} onChange={up('asDescribed')} />
       </>}
       {page === 1 && <>
-        <Choice label="Work carried out" multi options={['Repair Completed','Parts Replaced','Adjustment Made','System Reset','Installation Corrected','Further Visit Required','No Repair Required']} value={k.work} onChange={up('work')} />
+        <Choice label="Work carried out" multi options={WORK_DONE} value={k.work} onChange={up('work')} />
         <Choice label="Parts used" options={['No Parts Used','Parts Used']} value={k.partsAnswer} onChange={v => set(s => ({ ...s, partsAnswer: v, partsUsed: v === 'Parts Used' ? (s.partsUsed.length ? s.partsUsed : c.parts) : [], usedQty: s.usedQty || c.qty }))} />
         {k.partsAnswer === 'Parts Used' && <PartsPicker value={k.partsUsed} onChange={up('partsUsed')} qty={k.usedQty} onQty={up('usedQty')} />}
         <Choice label="Did you charge the customer for parts?" options={['Yes','No']} value={k.chargedParts} onChange={up('chargedParts')} />
@@ -608,8 +617,8 @@ function Checklist({ c, act, saveDraft, submit }) {
         {k.outcome && k.outcome !== 'Fully Operational' && <p className="border-l-4 border-yellow pl-3">Submitting will re-raise a ticket with Tech Support.</p>}
       </>}
       {page === 2 && <>
-        <Choice label="Root cause" options={['Product','Installation','Electrical Supply','Plumbing','Customer Use','Unknown']} value={k.rootCause} onChange={up('rootCause')} />
-        <Choice label="Responsibility" options={PAYERS} value={k.responsibility} onChange={up('responsibility')} />
+        <Choice label="Root cause" options={ROOT_CAUSES} value={k.rootCause} onChange={up('rootCause')} />
+        <Choice label="Responsibility" options={RESPONSIBILITY} value={k.responsibility} onChange={up('responsibility')} />
         <Choice label="Was this visit avoidable?" options={['Yes','No']} value={k.avoidable} onChange={up('avoidable')} />
         <Field label="Your comments (optional)"><Textarea value={k.comments} onChange={up('comments')} /></Field>
       </>}
@@ -632,20 +641,30 @@ function Checklist({ c, act, saveDraft, submit }) {
 }
 
 /* ---------- Checklist document ---------- */
+const Ticks = ({ options, value }) => <span className="flex flex-wrap gap-x-4 gap-y-1">{options.map(o => { const on = [value].flat().includes(o); return <span key={o} className={cx('flex items-center gap-1.5', on ? 'font-bold' : 'text-mute')}><span aria-hidden="true" className={cx('inline-block w-3 h-3 border', on ? 'bg-red border-red' : 'border-mute')} />{o}{on && <span className="sr-only"> (selected)</span>}</span>; })}</span>;
+const Part = ({ n, title, rows }) => <section className="mt-3 break-inside-avoid">
+  <h3 className="flex items-center gap-2 font-bold border-b-2 border-red pb-1"><span className="w-5 h-5 rounded-full bg-red text-white text-xs flex items-center justify-center">{n}</span>{title}</h3>
+  {rows.map(([label, body]) => <div key={label} className="grid grid-cols-[9rem_1fr] gap-3 border-b border-line py-1.5 text-sm"><b className="text-mute">{label}</b><div className="break-words whitespace-pre-line">{body || 'Not set'}</div></div>)}
+</section>;
 function Sheet({ c, onClose }) {
-  const k = c.check;
-  return <div id="sheet" role="dialog" aria-modal="true" aria-label="Service call checklist" className="fixed inset-0 z-20 overflow-auto bg-ink/70 p-4">
+  const k = c.check, tick = (options, value) => <Ticks options={options} value={value} />;
+  return <div id="sheet" role="dialog" aria-modal="true" aria-label="Service call checklist" className="fixed inset-0 z-20 overflow-auto bg-ink/70 p-4" style={{ WebkitPrintColorAdjust: 'exact', printColorAdjust: 'exact' }}>
     <div className="max-w-3xl mx-auto bg-white p-8">
       <div className="no-print flex justify-end gap-3 mb-4"><Button variant="outline" size="sm" onClick={() => print()}>Print or save PDF</Button><Button size="sm" onClick={onClose}>Close</Button></div>
-      <header className="bg-red text-white p-5 flex justify-between items-end"><div><p className="text-sm">Fischer Future Heat UK</p><h2 className="text-2xl font-bold">Service Call Checklist</h2></div><b>{ticket(c.id)}</b></header>
-      <Section title="Job"><Facts rows={[['Customer', c.name], ['CustRef', c.custRef], ['Address', `${c.address || ''} ${c.postcode}`], ['Fitter', c.visits.map(v => v.fitter).join(', ')], ['Visit date', fmt(scDate(c))], ['Product', c.model]]} /></Section>
-      <Section title="Findings"><Facts rows={[['Type of work', k.workType], ['Reason', k.reason], ['Fault found', k.faultFound], ['Fault category', k.faultCategory], ['As on job sheet', k.asDescribed], ['Work carried out', k.work.join(', ')], ['Parts used', partList(k.partsUsed, k.usedQty) || 'None'], ['Parts charged', k.chargedParts], ['Outcome', k.outcome], ['Root cause', k.rootCause], ['Responsibility', k.responsibility], ['Avoidable', k.avoidable]]} />
-        <p className="mt-4"><b>Fault:</b> {k.faultText}</p>{k.comments && <p><b>Comments:</b> {k.comments}</p>}</Section>
-      {(k.photos.before || k.photos.after) && <Section title="Photos"><div className="grid grid-cols-2 gap-4">{['before','after'].map(s => k.photos[s] && <img key={s} src={k.photos[s]} alt={s + ' work'} />)}</div></Section>}
+      <header className="bg-red text-white p-5 flex justify-between items-end"><div><p className="text-xs tracking-widest">FISCHER FUTURE HEAT UK</p><h2 className="text-2xl font-bold">Service Call Checklist</h2></div><b>{ticket(c.id)}</b></header>
+      <Part n="1" title="Job Details" rows={[['Service Call Reference', ticket(c.id)], ['Fitter', c.visits.map(v => v.fitter).join(', ')], ['Dated', fmt(k.date || scDate(c))], ['CustRef', c.custRef], ['Customer Name', c.name], ['Address', [c.address, c.postcode].filter(Boolean).join(', ')], ['Email', c.email]]} />
+      <Part n="2" title="Type of Work" rows={[['Type of Work', tick(WORK_TYPES, k.workType)], ['Reason for Visit', tick(ISSUES, k.reason)]]} />
+      <Part n="3" title="Fault Found" rows={[['Fault Found?', tick(['Yes','No'], k.faultFound)], ['Fault Category', tick(FAULT_CATEGORIES, k.faultCategory)], ['Fault Description', k.faultText]]} />
+      <Part n="4" title="Work Carried Out" rows={[['Work Carried Out', tick(WORK_DONE, k.work)]]} />
+      <Part n="5" title="Parts Used" rows={[['Parts Used', tick(['No Parts Used','Parts Used'], k.partsAnswer || (k.partsUsed.length ? 'Parts Used' : 'No Parts Used'))], ...(k.partsUsed.length ? [['Parts', partList(k.partsUsed, k.usedQty)]] : [])]} />
+      <Part n="6" title="Outcome" rows={[['Outcome', tick(OUTCOMES, k.outcome)]]} />
+      <Part n="7" title="Root Cause / Responsibility" rows={[['Root Cause', tick(ROOT_CAUSES, k.rootCause)], ['Responsibility', tick(RESPONSIBILITY, k.responsibility)], ['Visit Avoidable?', tick(['Yes','No'], k.avoidable)], ['Fitter Comments', k.comments || 'None']]} />
+      <Part n="8" title="Also Recorded" rows={[['As on job sheet?', tick(['Yes','No'], k.asDescribed)], ['Parts charged?', tick(['Yes','No'], k.chargedParts)]]} />
+      {(k.photos?.before || k.photos?.after) && <div className="grid grid-cols-2 gap-4 mt-3">{['before','after'].map(s => k.photos[s] && <figure key={s} className="break-inside-avoid"><img src={k.photos[s]} alt={s + ' work'} /><figcaption className="text-xs text-mute">{s === 'before' ? 'Before work' : 'After work'}</figcaption></figure>)}</div>}
+      <p className="text-xs text-mute mt-4">Fischer Future Heat UK. Printed {new Date().toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'short' })}</p>
     </div>
   </div>;
 }
-
 /* ---------- Case view ---------- */
 function Rail({ c }) {
   const at = stageOf(c).step;
@@ -893,7 +912,7 @@ async function accessToken(force = false) {
 }
 
 async function knackFetch(path, options = {}, retried = false) {
-  const res = await fetch(KNACK.api + path, { ...options, headers: { 'X-Knack-Application-Id': KNACK.appId, Authorization: `Bearer ${await accessToken(retried)}`, ...(options.body ? { 'Content-Type': 'application/json' } : {}) } });
+  const res = await fetch(KNACK.api + path, { ...options, headers: { 'X-Knack-Application-Id': KNACK.appId, Authorization: `Bearer ${await accessToken(retried)}`, ...(options.body && !(options.body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}) } });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && !retried && data.errorCode !== 'invalid_token') return knackFetch(path, options, true);
   if (!res.ok) throw new Error(`Knack error ${res.status}: ${data.errors?.map(e => e.message).join(' ') || data.errorCode || data.message || res.statusText}`);
@@ -920,7 +939,7 @@ function signOut() {
 }
 
 // Which tabs each Knack role sees. Someone with both roles sees both sets.
-const ROLE_TABS = { profile_30: ['tech', 'lead', 'register'], profile_29: ['tech', 'register'], profile_31: ['warehouse'], profile_32: ['installs'] }; // Tech Admin, Tech Team Member, Warehouse, Installation
+const ROLE_TABS = { profile_30: ['tech', 'lead', 'engineer', 'register'], profile_29: ['tech', 'register'], profile_31: ['warehouse'], profile_32: ['installs'], profile_33: ['engineer'] }; // Tech Admin, Tech Team Member, Warehouse, Installation, Fitter
 const tabsFor = user => user ? TEAMS.map(t => t[0]).filter(id => user.profileKeys.some(k => ROLE_TABS[k]?.includes(id))) : TEAMS.map(t => t[0]);
 
 function Account({ user }) {
@@ -975,7 +994,7 @@ const toCustomer = r => ({
   id: r.id, custRef: r.field_17_raw || '', catalogue: true, products: [], past: [],
   name: [r.field_55_raw, r.field_56_raw, r.field_58_raw].filter(Boolean).join(' ') || r.field_17_raw || 'Unnamed customer',
   line1: r.field_59_raw || '', town: r.field_62_raw || '', postcode: r.field_64_raw || r.field_18_raw || '',
-  phone: r.field_21_raw || r.field_22_raw || '', status: r.field_422_raw || 'Not set', heatcare: r.field_423_raw === true,
+  phone: r.field_21_raw || r.field_22_raw || '', status: r.field_422_raw || 'Not set', email: r.field_44_raw || '', heatcare: r.field_423_raw === true,
 });
 
 async function findCustomers(postcode) {
@@ -986,11 +1005,22 @@ async function findCustomers(postcode) {
 }
 
 // Bookings, parts, call log and history travel together in one Knack field (Booking Data).
-const BOOKING = ['internal', 'fault', 'needed', 'remedy', 'chargeable', 'parts', 'qty', 'partsStatus', 'partsDate', 'holdDate', 'releaseDate', 'proposed', 'visits', 'calls', 'access', 'agreed', 'rejected', 'declineReason', 'history'];
+const BOOKING = ['internal', 'fault', 'needed', 'remedy', 'chargeable', 'parts', 'qty', 'partsStatus', 'partsDate', 'holdDate', 'releaseDate', 'proposed', 'visits', 'calls', 'access', 'agreed', 'rejected', 'declineReason', 'history', 'check', 'rca', 'closed', 'parent'];
 const composeNotes = (fault, diagnosis = [], parts = [], qty = {}) => [fault, diagnosis.length ? `Phone diagnosis:\n${diagnosis.join('\n')}` : '', parts.length ? `Parts: ${parts.map(n => `${n} x${qty[n] || 1}`).join('; ')}` : ''].filter(Boolean).join('\n\n');
 const PARTS_STATUS = { check: 'To check', allocated: 'Allocated', none: 'Not needed', hold: 'On hold' };
 const pack = data => encodeURIComponent(JSON.stringify(data));
 const unpack = raw => { try { return JSON.parse(decodeURIComponent(raw || '')) || {}; } catch { return {}; } };
+
+// Readable copy of the checklist for anyone looking at the record in Knack.
+const fitterText = k => [['Dated', fmt(k.date)], ['Type of work', k.workType], ['Reason for visit', k.reason], ['Fault found', k.faultFound], ['Fault category', k.faultCategory], ['Fault description', k.faultText], ['As on job sheet', k.asDescribed], ['Work carried out', k.work.join(', ')], ['Parts used', partList(k.partsUsed, k.usedQty) || 'None'], ['Parts charged', k.chargedParts], ['Outcome', k.outcome], ['Root cause', k.rootCause], ['Responsibility', k.responsibility], ['Visit avoidable', k.avoidable], ['Fitter comments', k.comments || 'None']].map(([a, b]) => `${a}: ${b}`).join('\n');
+
+// A photo is uploaded first, then its id is written to the record.
+async function uploadPhoto(dataUrl, name) {
+  const form = new FormData();
+  form.append('files', await (await fetch(dataUrl)).blob(), name);
+  return (await knackFetch(`/v1/applications/${KNACK.appId}/assets/image/upload`, { method: 'POST', body: form })).id;
+}
+const photoUrl = raw => raw?.signed_url_inline || raw?.signed_url || raw?.url;
 
 // Read the record again first, so another team's change is not overwritten.
 async function updateCall(c, changes, text, who) {
@@ -1002,6 +1032,7 @@ async function updateCall(c, changes, text, who) {
   await saveCall({
     ...('fault' in changes && { field_255: composeNotes(changes.fault, c.diagnosis, changes.parts, changes.qty), field_256: changes.remedy, field_257: changes.needed, field_258: changes.chargeable }),
     ...('internal' in changes && { field_484: changes.internal || ' ' }),
+    ...(changes.check && { field_485: fitterText(changes.check), field_486: changes.photoIds?.before, field_487: changes.photoIds?.after }),
     field_483: pack(data), field_253: changes.stage && STAGES.find(x => x.id === changes.stage).label,
     field_259: PARTS_STATUS[changes.partsStatus], field_263: changes.access,
   }, c.rec);
@@ -1014,7 +1045,10 @@ function toCase(r, cust = {}, members) {
   const [fault, steps] = text.replace(/\n\nParts: .*$/, '').split('\n\nPhone diagnosis:\n');
   const stage = STAGES.find(x => x.label === r.field_253_raw)?.id || 'triage';
   const model = r.field_459_raw || '';
+  const data = unpack(r.field_483_raw);
+  if (data.check) data.check.photos = { before: photoUrl(r.field_486_raw), after: photoUrl(r.field_487_raw) };
   return {
+    custId: linked(r.field_401_raw), email: cust.email || '', heatcare: cust.heatcare,
     rec: r.id, id: Number(r.field_250_raw), custRef: cust.custRef || '', name: cust.name || r.field_401_raw?.[0]?.identifier || 'Customer',
     address: [cust.line1, cust.town].filter(Boolean).join(', '), postcode: cust.postcode || '', phone: cust.phone || '',
     product: Object.keys(PRODUCTS).find(k => PRODUCTS[k].models.includes(model)), model: model || 'No product', handover: stage === 'care' && !model,
@@ -1024,12 +1058,15 @@ function toCase(r, cust = {}, members) {
     partsStatus: { 'To check': 'check', Allocated: 'allocated', 'On hold': 'hold' }[r.field_259_raw] || 'none',
     stage, raised: isoOf(r.field_251_raw) || isoOf(r.field_268_raw) || today(), closed: stage === 'closed' ? isoOf(r.field_266_raw) || isoOf(r.field_269_raw) || today() : undefined,
     assignee: members.find(m => m.id === linked(r.field_458_raw))?.name, access: r.field_263_raw || '', calls: [], visits: [], proposed: [], history: [],
-    ...unpack(r.field_483_raw),
+    ...data,
   };
 }
 
 async function loadLive() {
   const [team, calls, parts] = await Promise.all([knackFetch(`${TEAM}?rows_per_page=100`), knackFetch(`${CALLS}?rows_per_page=1000`), knackFetch('/v1/objects/object_19/records?rows_per_page=1000')]);
+  const fitters = await knackFetch('/v1/objects/object_33/records?rows_per_page=100').catch(() => ({ records: [] }));
+  const names = fitters.records.map(r => [r.field_488_raw?.first, r.field_488_raw?.last].filter(Boolean).join(' ')).filter(Boolean);
+  if (names.length) FITTERS.splice(0, FITTERS.length, ...names);
   Object.keys(STOCK).forEach(n => delete STOCK[n]);
   // Part Name, or Part Code if the name was left blank.
   parts.records.forEach(r => { STOCK[partKey(r.field_293_raw || r.field_292_raw)] = Number(r.field_460_raw) || 0; });
@@ -1075,7 +1112,8 @@ function App({ user }) {
   const [notice, setNotice] = useState('');
   const [query, setQuery] = useState('');
   const [storageError, setStorageError] = useState(false);
-  const refresh = () => loadLive().then(d => { setTeam_(d.members); setDb({ cases: d.cases }); setLoadError(''); })
+  const fitterOnly = live && tabs.join() === 'engineer';
+  const refresh = () => loadLive().then(d => { setTeam_(d.members); setDb({ cases: fitterOnly ? d.cases.filter(c => c.visits.some(v => partKey(v.fitter) === partKey(user.name))) : d.cases }); setLoadError(''); })
     .catch(e => setLoadError(e.message)).finally(() => setLoading(false));
   useEffect(() => { if (live) refresh(); }, []);
   // One save at a time, so a double tap cannot create two calls.
@@ -1134,8 +1172,26 @@ function App({ user }) {
     setDb(d => ({ next: d.next + 1, cases: [...d.cases, c] }));
     setCreating(false); setNotice(`${ticket(id)}: ${cust.name} passed to Customer Care.`); scrollTo(0, 0);
   };
+  const submitLive = (c, k) => send(async () => {
+    const { photos, ...check } = { ...k, date: today() };
+    const photoIds = {};
+    for (const slot of ['before','after']) if (photos[slot]) photoIds[slot] = await uploadPhoto(photos[slot], `${ticket(c.id)}-${slot}.jpg`);
+    await updateCall(c, { stage: 'rca', check, photoIds }, `Checklist submitted: ${k.outcome}`, user.name);
+    try { localStorage.removeItem(draftKey(c.id)); } catch {}
+    let extra = '';
+    if (k.outcome !== 'Fully Operational') {
+      try {
+        const made = await saveCall({ field_401: [c.custId], field_403: [c.rec], field_252: 'Tech Support', field_253: 'Triage', field_254: c.issue, field_459: c.model, field_257: k.workType, field_259: 'To check',
+          field_255: `${k.outcome}. ${k.faultText}`, field_483: pack({ parent: c.id, history: [{ date: today(), text: `Re-raised from ${ticket(c.id)}` }] }) });
+        extra = ` New ticket ${ticket(Number(made.field_250_raw ?? made.record?.field_250_raw))} raised with Tech Support.`;
+      } catch (e) { extra = ` The follow-up ticket was NOT raised, tell Tech Support. ${e.message}`; }
+    }
+    await refresh(); setSel(null); setNotice(`${ticket(c.id)}: checklist submitted.${extra}`); scrollTo(0, 0);
+  });
   const submit = k => {
     const c = current, rebook = k.outcome !== 'Fully Operational';
+    if (live) return submitLive(c, k);
+    k = { ...k, date: today() };
     setDb(d => {
       let next = d.next;
       const history = [...c.history, { date: today(), text: `Checklist submitted: ${k.outcome}. Saved to customer documents` }];
@@ -1186,7 +1242,7 @@ function App({ user }) {
           <main className={cx('min-w-0', !detail && 'hidden md:block')}>
             {detail && <Button variant="ghost" size="sm" className={"px-0 md:hidden"} onClick={() => { setSel(null); setCreating(false); setContext(null); }}>{lead ? 'Back to all calls' : 'Back to list'}</Button>}
             {creating ? <NewCall key={callNo} live={live} cases={db.cases} onContext={setContext} onCancel={() => { setCreating(false); setContext(null); }} onSave={create} onHandover={handover} /> :
-             current ? <CaseView onAmend={team === 'tech' || lead ? act : undefined} onProcure={(team === 'tech' || team === 'installs') && !lead ? () => procure(current) : undefined} key={current.id + current.stage + team} c={current} team={lead ? 'lead' : team} split={!kb} cases={db.cases} act={act} saveDraft={k => patch(current.id, { draft: k })} submit={submit} openSheet={() => setSheet(true)} /> :
+             current ? <CaseView onAmend={team === 'tech' || lead ? act : undefined} onProcure={(team === 'tech' || team === 'installs') && !lead ? () => procure(current) : undefined} key={current.id + current.stage + team} c={current} team={lead ? 'lead' : team} split={!kb} cases={db.cases} act={act} saveDraft={k => { if (!live) return patch(current.id, { draft: k }); try { localStorage.setItem(draftKey(current.id), JSON.stringify(k)); } catch { setStorageError(true); } }} submit={submit} openSheet={() => setSheet(true)} /> :
              <Overview cases={db.cases} tabs={tabs} go={switchTeam} openCall={open} />}
           </main>
           {kb && <>
