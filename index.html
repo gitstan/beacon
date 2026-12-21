@@ -380,7 +380,7 @@ function NewCall({ live, cases, onCancel, onSave, onHandover, onContext }) {
   const changeTrade = v => { setNeeded(v); setParts(list => list.filter(n => forTrade(n, v))); setRemarks(null); setProcure(false); };
   const missing = visit !== 'yes' ? [] : [!remedy && 'what is required', remedy === 'Parts required' && !parts.length && 'which parts', !needed && 'who is needed', !chargeable && 'chargeable', chargeable === 'Yes' && !reason && 'charge reason', !jobParts.length && !picked.length && !notes.trim() && 'a job remark or note'].filter(Boolean);
   const save = resolved => onSave({
-    customerId: cust.id, custRef: cust.custRef, name: cust.name, address: `${cust.line1}, ${cust.town}`, postcode: cust.postcode, phone: cust.phone, heatcare: !!cust.heatcare,
+    customerId: cust.id, copy: copyOf(cust), custRef: cust.custRef, name: cust.name, address: `${cust.line1}, ${cust.town}`, postcode: cust.postcode, phone: cust.phone, heatcare: !!cust.heatcare,
     product: product.product, model: product.model, installDate: product.installDate, installer: product.fitter,
     issue: issue === 'Heating' ? 'No Heating' : 'No Hot Water', fault: resolved ? notes.trim() : jobText, internal: internal.trim(),
     needed: resolved ? '' : needed, remedy: resolved ? 'Resolved on the phone' : remedy,
@@ -399,7 +399,7 @@ function NewCall({ live, cases, onCancel, onSave, onHandover, onContext }) {
       {searchError && <p role="alert" className="font-bold text-red">{searchError}</p>}
       {!live && <p className="text-sm text-mute">Sample postcodes: TD9 7XX, LE16 9XX, LE15 6XX.</p>}
       {matches && !matches.length && <p role="alert" className="font-bold">No customer at {postcode.toUpperCase()}. Check the postcode with the caller.</p>}
-      {matches?.map(m => <button type="button" key={m.custRef} className="block w-full text-left border-2 border-ink bg-white p-4 hover:shadow-[4px_4px_0_#141414]" onClick={() => { setCust(m); setOkName(false); setOkLine(false); setPick(null); setIssue(''); setAnswers({}); setVisit(''); setNeeded(''); setRemedy(''); setParts([]); setQty({}); setChargeable(''); setReason(''); setNotes(''); setHandover(''); setModel(''); setRemarks(null); setInternal(''); setProcure(false); go(1); }}><b>{m.name}</b><span className="block text-sm">{m.line1}, {m.town}</span></button>)}
+      {matches?.map(m => <button type="button" key={m.custRef} className="block w-full text-left border-2 border-ink bg-white p-4 hover:shadow-[4px_4px_0_#141414]" disabled={searching} onClick={async () => { let full = m; if (live) { setSearching(true); try { full = await withProducts(m); } catch (e) { setSearchError(e.message); setSearching(false); return; } setSearching(false); } setCust(full); setOkName(false); setOkLine(false); setPick(null); setIssue(''); setAnswers({}); setVisit(''); setNeeded(''); setRemedy(''); setParts([]); setQty({}); setChargeable(''); setReason(''); setNotes(''); setHandover(''); setModel(''); setRemarks(null); setInternal(''); setProcure(false); go(1); }}><b>{m.name}</b><span className="block text-sm">{m.line1}, {m.town}</span></button>)}
     </div>}
 
     {step === 1 && <div className="space-y-4">
@@ -966,10 +966,25 @@ async function accessToken(force = false) {
   return refreshing;
 }
 
+// Calls made from this device today. Knack counts every device, so the account total is higher.
+const callKey = () => 'beacon.calls.' + new Date().toISOString().slice(0, 10);
+const callsToday = () => Number(localStorage.getItem(callKey())) || 0;
+function countCall() {
+  try { localStorage.setItem(callKey(), callsToday() + 1); } catch {}
+  window.dispatchEvent(new Event('beacon-calls'));
+}
+function CallCount() {
+  const [n, setN] = useState(callsToday);
+  useEffect(() => { const f = () => setN(callsToday()); window.addEventListener('beacon-calls', f); return () => window.removeEventListener('beacon-calls', f); }, []);
+  return <span className={cx('text-xs px-2', n > 700 ? 'text-red font-bold' : 'text-mute')} title="Knack calls made from this device today. The daily limit is 1,000 for the whole account.">{n} calls today</span>;
+}
+
 async function knackFetch(path, options = {}, retried = false) {
+  countCall();
   const res = await fetch(KNACK.api + path, { ...options, headers: { 'X-Knack-Application-Id': KNACK.appId, Authorization: `Bearer ${await accessToken(retried)}`, ...(options.body && !(options.body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}) } });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && !retried && data.errorCode !== 'invalid_token') return knackFetch(path, options, true);
+  if (res.status === 429) throw new Error('Knack daily call limit reached. It resets overnight.');
   if (!res.ok) throw new Error(`Knack error ${res.status}: ${data.errors?.map(e => e.message).join(' ') || data.errorCode || data.message || res.statusText}`);
   return data;
 }
@@ -987,6 +1002,7 @@ async function finishSignIn() {
 function signOut() {
   const t = readTokens();
   sessionStorage.removeItem('knack.tokens');
+  sessionStorage.removeItem('beacon.customers');
   sessionStorage.setItem('knack.signedOut', '1');
   const done = () => location.assign(redirectUri());
   if (!t) return done();
@@ -1008,7 +1024,7 @@ const DEFAULT_ACCESS = {
   profile_31: ['warehouse','diagnosis','docs','history'],
   profile_33: ['engineer','diagnosis','docs','history','ownOnly'],
 };
-let SAVED_ACCESS = {}, accessRec = null;
+let SAVED_ACCESS = {}, accessRec = null, accessAt = 0;
 const allowed = (role, key) => SAVED_ACCESS[role]?.[key] ?? DEFAULT_ACCESS[role]?.includes(key) ?? false;
 const can = (roles, key) => roles.some(r => allowed(r, key));
 // A limit applies only if every role the person has carries it.
@@ -1019,15 +1035,17 @@ const isAdmin = user => !!user?.profileKeys.includes(ADMIN);
 const SAMPLE_ROLE = { tech: 'profile_29', lead: ADMIN, installs: 'profile_32', warehouse: 'profile_31', engineer: 'profile_33' };
 
 const SETTINGS = '/v1/objects/object_34/records';
-async function loadAccess() {
+async function loadAccess(force) {
+  if (!force && Date.now() - accessAt < 5 * 60000) return;
   try {
     const record = (await knackFetch(`${SETTINGS}?rows_per_page=10`)).records[0];
     accessRec = record?.id || null;
     SAVED_ACCESS = unpack(record?.field_509_raw);
+    accessAt = Date.now();
   } catch {} // The last known settings stay in force.
 }
 async function saveAccess(next) {
-  await loadAccess(); // Reuse the existing record if someone else has just made it.
+  await loadAccess(true); // Reuse the existing record if someone else has just made it.
   const made = await knackFetch(accessRec ? `${SETTINGS}/${accessRec}` : SETTINGS, { method: accessRec ? 'PUT' : 'POST', body: JSON.stringify({ field_508: 'Access', field_509: pack(next) }) });
   accessRec = accessRec || made.id || made.record?.id;
   SAVED_ACCESS = next;
@@ -1051,7 +1069,7 @@ function AccessPanel({ onSave }) {
 }
 function Account({ user }) {
   if (!user) return <span className="ml-auto text-xs text-mute">Sample data</span>;
-  return <div className="ml-auto flex items-center gap-2 text-sm"><b>{user.name}</b><Button variant="ghost" size="sm" onClick={signOut}>Sign out</Button></div>;
+  return <div className="flex items-center gap-2 text-sm"><b>{user.name}</b><Button variant="ghost" size="sm" onClick={signOut}>Sign out</Button></div>;
 }
 
 // On the web address nothing is shown until the person has signed in and their roles are known.
@@ -1110,20 +1128,45 @@ async function findCustomers(postcode) {
   const flat = squash(postcode), spaced = `${flat.slice(0, -3)} ${flat.slice(-3)}`;
   const list = ['field_64', 'field_18'].flatMap(field => [spaced, flat].map(value => ({ field, operator: 'is', value })));
   const data = await knackFetch(`${LEADS}?rows_per_page=50&filters=${rules('or', list)}`);
-  return Promise.all(data.records.map(toCustomer).map(withProducts));
+  return data.records.map(toCustomer); // Products are looked up only for the customer picked.
 }
 
 const get = (object, list) => knackFetch(`/v1/objects/${object}/records?rows_per_page=1000${list ? `&filters=${rules('or', list)}` : ''}`);
+// Knack allows a fixed number of calls a day, so anything that rarely changes is remembered for a while.
+const memo = {};
+const cached = (key, ttl, fn) => {
+  const m = memo[key];
+  if (m && Date.now() - m.at < ttl) return m.value;
+  const value = fn();
+  memo[key] = { at: Date.now(), value };
+  value.catch(() => { if (memo[key]?.value === value) delete memo[key]; });
+  return value;
+};
+const forgetAll = () => { Object.keys(memo).forEach(k => delete memo[k]); accessAt = 0; };
+const MIN = 60000;
+// Customers rarely change, so they are kept for the session.
+const custStore = (() => { try { return JSON.parse(sessionStorage.getItem('beacon.customers') || '{}'); } catch { return {}; } })();
+const getCustomer = async id => {
+  const hit = custStore[id];
+  if (hit && Date.now() - hit.at < 60 * MIN) return hit.c;
+  const c = toCustomer(await knackFetch(`${LEADS}/${id}`));
+  custStore[id] = { at: Date.now(), c };
+  return c;
+};
+// Only what a call needs to show: no status, past orders or other details.
+const copyOf = c => c && ({ custRef: c.custRef, name: c.name, line1: c.line1, town: c.town, postcode: c.postcode, phone: c.phone, email: c.email, heatcare: !!c.heatcare });
+const saveCustStore = () => { try { sessionStorage.setItem('beacon.customers', JSON.stringify(custStore)); } catch {} };
 // Models kept in the Knack Products table are added to the app's product lists.
-async function loadProducts() {
+const loadProducts = () => cached('products', 30 * MIN, async () => {
   const data = await get('object_14');
   return Object.fromEntries(data.records.map(r => {
     const model = r.field_233_raw, group = PRODUCTS[r.field_234_raw] ? r.field_234_raw : 'Other';
     if (model && !PRODUCTS[group].models.includes(model)) PRODUCTS[group].models.push(model);
     return [r.id, { model, group }];
   }));
-}
-async function withProducts(cust) {
+});
+const withProducts = cust => cached('cust' + cust.id, 10 * MIN, () => productsOf(cust));
+async function productsOf(cust) {
   const orders = (await get('object_13', [{ field: 'field_397', operator: 'is', value: cust.id }])).records;
   if (!orders.length) return cust;
   const [known, installed] = await Promise.all([loadProducts(), get('object_15', orders.map(o => ({ field: 'field_398', operator: 'is', value: o.id })))]);
@@ -1158,6 +1201,7 @@ async function updateCall(c, changes, text, who) {
   const now = await knackFetch(`${CALLS}/${c.rec}`);
   if ((STAGES.find(x => x.label === now.field_253_raw)?.id || 'triage') !== c.stage) throw new Error('This call has moved on. It has been reloaded.');
   const data = unpack(now.field_483_raw);
+  if (!data.cust && custStore[c.custId]) data.cust = copyOf(custStore[c.custId].c); // Older calls get their copy on the next save, at no extra call.
   BOOKING.forEach(k => { if (k in changes) data[k] = changes[k]; });
   data.history = [...(data.history || []), { date: today(), text: `${text} (${who})` }];
   await saveCall({
@@ -1177,6 +1221,7 @@ function toCase(r, cust = {}, members) {
   const stage = STAGES.find(x => x.label === r.field_253_raw)?.id || 'triage';
   const model = r.field_459_raw || '';
   const data = unpack(r.field_483_raw);
+  delete data.cust; // Used only to fill in the contact details above.
   if (data.check) data.check.photos = { before: photoUrl(r.field_486_raw), after: photoUrl(r.field_487_raw) };
   return {
     custId: linked(r.field_401_raw), email: cust.email || '', heatcare: cust.heatcare,
@@ -1195,17 +1240,24 @@ function toCase(r, cust = {}, members) {
 
 async function loadLive() {
   await loadAccess();
-  const [team, calls, parts] = await Promise.all([knackFetch(`${TEAM}?rows_per_page=100`), knackFetch(`${CALLS}?rows_per_page=1000`), knackFetch('/v1/objects/object_19/records?rows_per_page=1000')]);
-  await loadProducts().catch(() => {});
-  const fitters = await knackFetch('/v1/objects/object_33/records?rows_per_page=100').catch(() => ({ records: [] }));
+  // Team, stock, fitters and models change rarely: fetched once every 10 minutes, not on every refresh.
+  const reference = cached('reference', 10 * MIN, async () => {
+    const [team, parts, fitters] = await Promise.all([knackFetch(`${TEAM}?rows_per_page=100`), knackFetch('/v1/objects/object_19/records?rows_per_page=1000'), knackFetch('/v1/objects/object_33/records?rows_per_page=100').catch(() => ({ records: [] }))]);
+    await loadProducts().catch(() => {});
+    return { team, parts, fitters };
+  });
+  const [{ team, parts, fitters }, calls] = await Promise.all([reference, knackFetch(`${CALLS}?rows_per_page=1000`)]);
   const names = fitters.records.map(r => [r.field_488_raw?.first, r.field_488_raw?.last].filter(Boolean).join(' ')).filter(Boolean);
   if (names.length) FITTERS.splice(0, FITTERS.length, ...names);
   Object.keys(STOCK).forEach(n => delete STOCK[n]);
   // Part Name, or Part Code if the name was left blank.
   parts.records.forEach(r => { STOCK[partKey(r.field_293_raw || r.field_292_raw)] = Number(r.field_460_raw) || 0; });
   const members = team.records.map(r => ({ id: r.id, name: [r.field_436_raw?.first, r.field_436_raw?.last].filter(Boolean).join(' ') })).filter(m => m.name);
-  const ids = [...new Set(calls.records.map(r => linked(r.field_401_raw)).filter(Boolean))];
-  const customers = Object.fromEntries(await Promise.all(ids.map(id => knackFetch(`${LEADS}/${id}`).then(r => [id, toCustomer(r)]))));
+  // Calls raised from now on carry a copy of the contact details, so Knack is asked only for older calls.
+  const withCopy = Object.fromEntries(calls.records.filter(r => unpack(r.field_483_raw).cust).map(r => [linked(r.field_401_raw), { id: linked(r.field_401_raw), ...unpack(r.field_483_raw).cust }]));
+  const ids = [...new Set(calls.records.map(r => linked(r.field_401_raw)).filter(id => id && !withCopy[id]))];
+  const customers = { ...withCopy, ...Object.fromEntries(await Promise.all(ids.map(id => getCustomer(id).then(c => [id, c])))) };
+  saveCustStore();
   return { members, cases: calls.records.map(r => toCase(r, customers[linked(r.field_401_raw)], members)) };
 }
 
@@ -1215,7 +1267,7 @@ const saveCall = (values, rec) => knackFetch(rec ? `${CALLS}/${rec}` : CALLS, { 
 const newCallValues = (f, diagnosis, resolved) => ({
   field_401: [f.customerId], field_252: 'Tech Support', field_253: resolved ? 'Closed' : 'Waiting for dates', field_254: f.issue, field_459: f.model,
   field_255: [f.fault, diagnosis.length ? `Phone diagnosis:\n${diagnosis.join('\n')}` : '', f.parts.length ? `Parts: ${f.parts.map(n => `${n} x${f.qty[n] || 1}`).join('; ')}` : ''].filter(Boolean).join('\n\n'),
-  field_484: f.internal, field_483: pack({ internal: f.internal, installDate: f.installDate, installer: f.installer, holdDate: f.procure ? today() : undefined, history: [{ date: today(), text: resolved ? 'Resolved on the phone' : 'Date requested from Installations' + (f.procure ? '. Warehouse asked to procure parts' : '') }] }),
+  field_484: f.internal, field_483: pack({ cust: f.copy, internal: f.internal, installDate: f.installDate, installer: f.installer, holdDate: f.procure ? today() : undefined, history: [{ date: today(), text: resolved ? 'Resolved on the phone' : 'Date requested from Installations' + (f.procure ? '. Warehouse asked to procure parts' : '') }] }),
   field_256: resolved ? '' : f.remedy, field_257: f.needed, field_258: f.chargeable, field_259: resolved || !f.parts.length ? 'Not needed' : f.procure ? 'On hold' : 'To check', field_426: resolved,
 });
 
@@ -1243,13 +1295,16 @@ function App({ user }) {
   const [callNo, setCallNo] = useState(0);
   const [context, setContext] = useState(null);
   const [faqOpen, setFaqOpen] = useState(false);
-  const startCall = () => { if (user) refresh(); setCreating(true); setCallNo(n => n + 1); setSel(null); setNotice(''); setContext(null); scrollTo(0, 0); };
+  const startCall = () => { if (user) refreshSoon(); setCreating(true); setCallNo(n => n + 1); setSel(null); setNotice(''); setContext(null); scrollTo(0, 0); };
   const [sheet, setSheet] = useState(false);
   const [leadStatus, setLeadStatus] = useState('All'), [leadTeam, setLeadTeam] = useState('All'), [leadMember, setLeadMember] = useState('All');
   const [notice, setNotice] = useState('');
   const [query, setQuery] = useState('');
   const [storageError, setStorageError] = useState(false);
-  const refresh = () => loadLive().then(d => { setTeam_(d.members); setDb({ cases: live && ownCallsOnly(user.profileKeys) ? d.cases.filter(c => c.visits.some(v => partKey(v.fitter) === partKey(user.name))) : d.cases }); setLoadError(''); })
+  const lastLoad = React.useRef(0);
+  // Switching screen reloads only if the data is over a minute old. Saving, and the Refresh button, always reload.
+  const refreshSoon = () => { if (Date.now() - lastLoad.current > MIN) refresh(); };
+  const refresh = () => loadLive().then(d => { lastLoad.current = Date.now(); setTeam_(d.members); setDb({ cases: live && ownCallsOnly(user.profileKeys) ? d.cases.filter(c => c.visits.some(v => partKey(v.fitter) === partKey(user.name))) : d.cases }); setLoadError(''); })
     .catch(e => setLoadError(e.message)).finally(() => setLoading(false));
   useEffect(() => { if (live) refresh(); }, []);
   // One save at a time, so a double tap cannot create two calls.
@@ -1289,7 +1344,7 @@ const [view, setView] = useState('To book');
     const text = `Warehouse asked to procure ${shortParts(c.parts, c.qty).join(', ')}`;
     change(c, { partsStatus: 'hold', holdDate: today() }, text);
   };
-  const switchTeam = t => { if (live) refresh(); setTeam(t); setSel(null); setCreating(false); setNotice(''); setQuery(''); setView('To book'); };
+  const switchTeam = t => { if (live) refreshSoon(); setTeam(t); setSel(null); setCreating(false); setNotice(''); setQuery(''); setView('To book'); };
 
   const saveNew = (values, what) => send(async () => {
     const made = await saveCall(values);
@@ -1352,6 +1407,8 @@ const [view, setView] = useState('To book');
           <h1 className="flex items-center gap-2 font-bold text-xl tracking-tight py-2"><Mark />Beacon</h1>
           <nav className="flex flex-wrap" aria-label="Team">{TEAMS.filter(t => tabs.includes(t[0])).map(([id, label]) => { const n = id === 'register' ? 0 : queueFor(id, db.cases).length; const on = team === id; return <button type="button" key={id} aria-current={on ? 'page' : undefined} onClick={() => switchTeam(id)} className={cx('flex items-center gap-2 min-h-[44px] px-3 text-sm font-bold', on ? cx(THEME[id].fill, THEME[id].on) : 'hover:bg-white')}><Shape team={id} size={12} className={on ? 'bg-current' : null} />{label}{n > 0 && <span>{n}</span>}</button>; })}</nav>
           {isAdmin(user) && <button type="button" aria-current={team === 'access' ? 'page' : undefined} onClick={() => switchTeam('access')} className={cx('min-h-[44px] px-3 text-sm font-bold', team === 'access' ? 'bg-ink text-paper' : 'hover:bg-white')}>Access</button>}
+          {isAdmin(user) && <span className="ml-auto"><CallCount /></span>}
+          {live && <button type="button" className={cx(isAdmin(user) ? '' : 'ml-auto', 'min-h-[44px] px-3 text-sm font-bold hover:bg-white')} onClick={() => { forgetAll(); refresh(); }}>Refresh</button>}
           <Account user={user} />
         </div>
       </header>
