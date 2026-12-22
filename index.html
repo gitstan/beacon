@@ -52,7 +52,7 @@ const PRODUCTS = {
 };
 const PARTS = ['PCB','Thermostat','Receiver','Heating element','Immersion element','Thermal cut-out','Temperature sensor','Relay','Contactor','Fused spur','Timer','Pump','Expansion vessel','Pressure relief valve','Diverter valve','Flow switch','Anode','Isolator switch'];
 // Part codes, vans and distances are sample values until the real lists are supplied.
-const partCode = n => PARTS.includes(n) ? 'P-' + String(PARTS.indexOf(n) + 1).padStart(3, '0') : 'No code';
+const partCode = n => CODES[partKey(n)] || (PARTS.includes(n) ? 'P-' + String(PARTS.indexOf(n) + 1).padStart(3, '0') : 'No code');
 const partList = (names, qty = {}) => names.map(n => `${qty[n] || 1} × ${n} (${partCode(n)})`).join(', ');
 const ISSUES = ['No Heating','No Hot Water','Leak','Electrical Fault','Product Fault','Installation Issue','Customer Query','Other'];
 // The four chargeable reasons and the Charged? options are placeholders until the office list is supplied.
@@ -70,6 +70,7 @@ const FAULT_CATEGORIES = ['Product Fault','Installation Fault','Electrical Suppl
 const WORK_DONE = ['Repair Completed','Parts Replaced','Adjustment Made','System Reset','Installation Corrected','Further Visit Required','No Repair Required'];
 const ROOT_CAUSES = ['Product','Installation','Electrical Supply','Plumbing','Customer Use','Unknown-Further Investigation'];
 const RESPONSIBILITY = ['Fischer','Installer/Contractor','Supplier/Manufacturer','Customer','Not Applicable'];
+const PAY_METHODS = ['Card','Cash','Cheque','Bank transfer','Not collected, invoice the customer'];
 const OUTCOMES = ['Fully Operational','Temporarily Operational','Further Parts Required','Further Visit Required','Unable to Repair'];
 
 const HEATER_STEPS = [
@@ -97,7 +98,7 @@ const STAGES = [
   { id: 'closed', label: 'Closed', team: null, step: 5 },
 ];
 const RAIL = ['Tech Support','Installations','Warehouse','Engineer','RCA','Closed'];
-const TEAMS = [['tech','Tech Support'],['installs','Installations'],['warehouse','Warehouse'],['engineer','Engineer'],['care','Customer Care'],['lead','Team Lead'],['register','RCA Register']];
+const TEAMS = [['tech','Tech Support'],['installs','Installations'],['warehouse','Warehouse'],['stock','Stock Register'],['engineer','Engineer'],['care','Customer Care'],['lead','Team Lead'],['register','RCA Register']];
 const stageOf = c => STAGES.find(s => s.id === c.stage);
 // Sample stock levels. Signed in, they come from the Knack Parts table instead.
 const partKey = n => String(n || '').trim().replace(/\s+/g, ' ').toLowerCase();
@@ -209,6 +210,7 @@ const THEME = {
   tech: { shape: 'circle', fill: 'bg-red', on: 'text-white' },
   installs: { shape: 'square', fill: 'bg-blue', on: 'text-white' },
   warehouse: { shape: 'triangle', fill: 'bg-yellow', on: 'text-ink' },
+  stock: { shape: 'triangle', fill: 'bg-yellow', on: 'text-ink' },
   engineer: { shape: 'half', fill: 'bg-ink', on: 'text-paper' },
   care: { shape: 'diamond', fill: 'bg-mute', on: 'text-white' },
   lead: { shape: 'hexagon', fill: 'bg-ink', on: 'text-paper' },
@@ -227,7 +229,35 @@ const Missing = ({ list }) => list.length ? <p className="text-sm text-mute">Sti
 
 // Parts by trade. Anything in the parts list that is not plumbing is electrical.
 const PLUMBING_PARTS = ['Immersion element','Pump','Timer','Expansion vessel','Pressure relief valve','Diverter valve','Isolator switch','Flow switch','Anode'];
-const forTrade = (name, trade) => !trade || trade === 'Both' || !PARTS.includes(name) || (trade === 'Plumbing') === PLUMBING_PARTS.includes(name);
+// Category, code and price of each part. Signed in, they come from the Knack Parts table. These sample prices are placeholders.
+const SAMPLE_PRICES = [28,18,45,52,52,14,16,22,25,9,24,64,32,19,38,21,26,12];
+const PRICE = Object.fromEntries(PARTS.map((n, i) => [partKey(n), SAMPLE_PRICES[i]]));
+const CODES = {}, TRADES = {};
+const PLUMB_KEYS = PLUMBING_PARTS.map(partKey);
+const tradeOf = n => TRADES[partKey(n)] || (PARTS.some(p => partKey(p) === partKey(n)) ? (PLUMB_KEYS.includes(partKey(n)) ? 'Plumbing' : 'Electrical') : null);
+const forTrade = (name, trade) => !trade || trade === 'Both' || !tradeOf(name) || tradeOf(name) === trade;
+const priceOf = n => PRICE[partKey(n)];
+const money = v => '£' + (Math.round((Number(v) || 0) * 100) / 100).toFixed(2);
+
+// The stock register: parts and products kept apart. Signed in, it is read from Knack. Otherwise it lives on this page only.
+const REGISTER = { parts: [], products: [] };
+const MOVES = [];
+REGISTER.parts = PARTS.map(n => ({ kind: 'Part', rec: null, code: partCode(n), name: n, group: PLUMBING_PARTS.includes(n) ? 'Plumbing' : 'Electrical', price: PRICE[partKey(n)], stock: STOCK[partKey(n)], reorder: 3, bin: '' }));
+REGISTER.products = Object.entries(PRODUCTS).flatMap(([group, g]) => g.models.map(m => ({ kind: 'Product', rec: null, code: '', name: m, group, price: null, stock: 0, reorder: 0, bin: '', maker: g.maker })));
+const productPrice = model => REGISTER.products.find(p => partKey(p.name) === partKey(model))?.price ?? null;
+// Pushes the register into the lookups the rest of the app uses.
+function syncParts() {
+  [STOCK, PRICE, CODES, TRADES].forEach(o => Object.keys(o).forEach(k => delete o[k]));
+  REGISTER.parts.forEach(p => { const k = partKey(p.name || p.code); STOCK[k] = p.stock; if (p.price != null) PRICE[k] = p.price; CODES[k] = p.code || 'No code'; if (p.group) TRADES[k] = p.group; });
+  PARTS.splice(0, PARTS.length, ...REGISTER.parts.map(p => p.name || p.code));
+}
+
+// What a job charges. The price is fixed when the parts are chosen, so a later price change does not alter an open job.
+const isReplacement = n => String(n).startsWith('Replacement ');
+const priceFor = n => isReplacement(n) ? productPrice(n.slice(12)) : priceOf(n) ?? null;
+const priceMap = (parts = [], keep = {}) => Object.fromEntries(parts.map(n => [n, keep[n] ?? priceFor(n)]).filter(([, v]) => v != null));
+const lineItems = c => (c.parts || []).map(n => ({ name: n, qty: isReplacement(n) ? 1 : Number(c.qty?.[n]) || 1, each: c.prices?.[n] ?? priceFor(n) }));
+const chargeTotal = c => c.chargeable && c.chargeable !== 'Not chargeable' ? lineItems(c).reduce((s, l) => s + (l.each || 0) * l.qty, 0) : 0;
 
 // Standard job remarks. Sample wording until the office list is supplied.
 const REMARKS = [
@@ -262,7 +292,7 @@ function PartsPicker({ value, onChange, qty = {}, onQty, trade }) {
   const options = [...new Set([...PARTS.filter(n => forTrade(n, trade)), ...value])];
   const add = () => { const p = custom.trim(); if (p && !value.includes(p)) onChange([...value, p]); setCustom(''); };
   return <div><Choice label="Parts" multi options={options} value={value} onChange={onChange} />
-    {value.length > 0 && <ul className="mt-3 max-w-md border-t-2 border-ink">{value.map(n => <li key={n} className="flex items-center gap-3 py-1 border-b border-line"><span className="text-sm text-mute w-16">{partCode(n)}</span><span className="flex-1">{n}</span><Badge tone={stockOf(n) >= (qty[n] || 1) ? 'blue' : 'red'}>{stockOf(n) ? `In stock: ${stockOf(n)}` : listed(n) ? 'Out of stock: 0' : 'Not in Knack Parts: 0'}</Badge><label className="flex items-center gap-2 text-sm">Qty<input type="number" min="1" aria-label={'Quantity of ' + n} className="w-20 min-h-[44px] bg-white border border-ink px-2 text-base" value={qty[n] ?? 1} onChange={e => onQty({ ...qty, [n]: e.target.value })} onBlur={e => onQty({ ...qty, [n]: Math.max(1, Math.round(+e.target.value) || 1) })} /></label></li>)}</ul>}
+    {value.length > 0 && <ul className="mt-3 max-w-md border-t-2 border-ink">{value.map(n => <li key={n} className="flex items-center gap-3 py-1 border-b border-line"><span className="text-sm text-mute w-16">{partCode(n)}</span><span className="flex-1">{n}</span><Badge tone={stockOf(n) >= (qty[n] || 1) ? 'blue' : 'red'}>{stockOf(n) ? `In stock: ${stockOf(n)}` : listed(n) ? 'Out of stock: 0' : 'Not in Knack Parts: 0'}</Badge><span className="text-sm w-24 text-right" title="Price each, then for the quantity">{priceOf(n) != null ? money(priceOf(n) * (Number(qty[n]) || 1)) : 'No price'}</span><label className="flex items-center gap-2 text-sm">Qty<input type="number" min="1" aria-label={'Quantity of ' + n} className="w-20 min-h-[44px] bg-white border border-ink px-2 text-base" value={qty[n] ?? 1} onChange={e => onQty({ ...qty, [n]: e.target.value })} onBlur={e => onQty({ ...qty, [n]: Math.max(1, Math.round(+e.target.value) || 1) })} /></label></li>)}</ul>}
     <div className="flex gap-2 mt-2 max-w-sm"><input aria-label="Add a part not listed" placeholder="Part not listed" className={fieldCls} value={custom} onChange={e => setCustom(e.target.value)} onKeyDown={e => e.key === 'Enter' && add()} /><Button variant="outline" onClick={add}>Add</Button></div></div>;
 }
 
@@ -371,12 +401,14 @@ function NewCall({ live, cases, onCancel, onSave, onHandover, onContext }) {
     setChargeable(c => c || (covered ? 'No' : 'Yes')); setReason(r => r || (covered ? '' : 'Out of warranty'));
   };
   const jobParts = remedy === 'Product replacement' ? [`Replacement ${model || product?.model}`] : remedy === 'Parts required' ? parts : [];
+  // What the installer collects from the customer. Only parts with a price in the stock register count.
+  const owed = chargeable === 'Yes' ? chargeTotal({ chargeable: reason || 'Chargeable', parts: jobParts, qty }) : 0;
   // The job sheet is written from the diagnosis and choices. Extra notes are added at the end.
   const picked = (remarks ?? suggestedRemarks(diagnosis(), needed)).filter(t => remarksFor(needed).includes(t));
   const jobText = !product ? '' : [
     `${issue === 'Heating' ? 'No heating' : 'No hot water'} on ${productName(product)}.`,
-    ...jobParts.map(n => remedy === 'Product replacement' ? `Replace the unit with ${model || product.model}.` : `Replace ${n}, quantity ${qty[n] || 1}.`),
-    ...picked, notes.trim()].filter(Boolean).join('\n');
+    ...jobParts.map(n => remedy === 'Product replacement' ? `Replace the unit with ${model || product.model}${priceFor(n) != null ? ` (${money(priceFor(n))})` : ''}.` : `Replace ${n}, quantity ${qty[n] || 1}${priceOf(n) != null ? `, ${money(priceOf(n))} each` : ''}.`),
+    ...picked, owed > 0 && `Chargeable. The installer collects ${money(owed)} from the customer at the visit.`, notes.trim()].filter(Boolean).join('\n');
   const changeTrade = v => { setNeeded(v); setParts(list => list.filter(n => forTrade(n, v))); setRemarks(null); setProcure(false); };
   const missing = visit !== 'yes' ? [] : [!remedy && 'what is required', remedy === 'Parts required' && !parts.length && 'which parts', !needed && 'who is needed', !chargeable && 'chargeable', chargeable === 'Yes' && !reason && 'charge reason', !jobParts.length && !picked.length && !notes.trim() && 'a job remark or note'].filter(Boolean);
   const save = resolved => onSave({
@@ -384,7 +416,7 @@ function NewCall({ live, cases, onCancel, onSave, onHandover, onContext }) {
     product: product.product, model: product.model, installDate: product.installDate, installer: product.fitter,
     issue: issue === 'Heating' ? 'No Heating' : 'No Hot Water', fault: resolved ? notes.trim() : jobText, internal: internal.trim(),
     needed: resolved ? '' : needed, remedy: resolved ? 'Resolved on the phone' : remedy,
-    chargeable: !resolved && chargeable === 'Yes' ? reason : 'Not chargeable', parts: resolved ? [] : jobParts, qty: resolved ? {} : qty, procure: !resolved && procure && shortParts(jobParts, qty).length > 0,
+    chargeable: !resolved && chargeable === 'Yes' ? reason : 'Not chargeable', parts: resolved ? [] : jobParts, qty: resolved ? {} : qty, prices: resolved ? {} : priceMap(jobParts), procure: !resolved && procure && shortParts(jobParts, qty).length > 0,
   }, diagnosis(), resolved);
   const open = cust ? cases.find(c => c.custRef === cust.custRef && c.stage !== 'closed') : null;
   const status = cust && accountStatus(cust);
@@ -445,6 +477,7 @@ function NewCall({ live, cases, onCancel, onSave, onHandover, onContext }) {
       {visit === 'yes' && <>
         <Choice label="Is it chargeable?" options={['Yes','No']} value={chargeable} onChange={setChargeable} />
         {chargeable === 'Yes' && <Choice label="Reason for charge" options={CHARGEABLE.slice(1)} value={reason} onChange={setReason} />}
+        {chargeable === 'Yes' && jobParts.length > 0 && <p className={cx('border-l-4 pl-3', owed > 0 ? 'border-yellow' : 'border-red')}>{owed > 0 ? <>The installer collects <b>{money(owed)}</b> from the customer.</> : 'No price is set for these parts, so nothing will be collected. Ask Warehouse to add a price.'}{owed > 0 && jobParts.some(n => priceFor(n) == null) && ' Some parts have no price and are not included.'}</p>}
         <Choice label="Who is needed?" options={['Electrical','Plumbing','Both']} value={needed} onChange={changeTrade} />
         {needed && <Choice label="What is required?" options={['Parts required','Product replacement','Remedial work only']} value={remedy} onChange={v => { setRemedy(v); setProcure(false); }} />}
         {needed && remedy === 'Parts required' && <PartsPicker trade={needed} value={parts} onChange={setParts} qty={qty} onQty={setQty} />}
@@ -579,6 +612,7 @@ const PAGES = [
 function pageMissing(i, k) {
   const m = Object.entries(PAGES[i].req).filter(([key]) => !k[key] || (Array.isArray(k[key]) && !k[key].length)).map(([, v]) => v);
   if (i === 1 && k.partsAnswer === 'Parts Used' && !k.partsUsed.length) m.push('which parts');
+  if (i === 1 && k.chargedParts === 'Yes') { if (k.collected === undefined || k.collected === '') m.push('amount collected'); if (!k.payMethod) m.push('how the customer paid'); }
   if (i === 3) ['before','after'].forEach(p => !k.photos[p] && m.push(p + ' photo'));
   return m;
 }
@@ -588,6 +622,7 @@ function Checklist({ c, act, saveDraft, submit }) {
   const [error, setError] = useState('');
   useEffect(() => { saveDraft(k); }, [k]);
   const up = key => v => set(s => ({ ...s, [key]: v }));
+  const due = chargeTotal(c);
   const missing = pageMissing(page, k);
   const all = PAGES.flatMap((_, i) => pageMissing(i, k));
   const photo = slot => async e => {
@@ -613,7 +648,13 @@ function Checklist({ c, act, saveDraft, submit }) {
         <Choice label="Work carried out" multi options={WORK_DONE} value={k.work} onChange={up('work')} />
         <Choice label="Parts used" options={['No Parts Used','Parts Used']} value={k.partsAnswer} onChange={v => set(s => ({ ...s, partsAnswer: v, partsUsed: v === 'Parts Used' ? (s.partsUsed.length ? s.partsUsed : c.parts) : [], usedQty: s.usedQty || c.qty }))} />
         {k.partsAnswer === 'Parts Used' && <PartsPicker value={k.partsUsed} onChange={up('partsUsed')} qty={k.usedQty} onQty={up('usedQty')} />}
-        <Choice label="Did you charge the customer for parts?" options={['Yes','No']} value={k.chargedParts} onChange={up('chargedParts')} />
+        {due > 0 && <div className="border-2 border-ink bg-white p-3 max-w-md"><p className="font-bold">Collect {money(due)} from the customer</p>
+          <ul className="text-sm mt-1">{lineItems(c).filter(l => l.each).map(l => <li key={l.name} className="flex justify-between gap-3"><span>{l.qty} × {l.name}</span><span>{money(l.each * l.qty)}</span></li>)}</ul></div>}
+        <Choice label="Did you charge the customer for parts?" options={['Yes','No']} value={k.chargedParts} onChange={v => set(s => ({ ...s, chargedParts: v, ...(v === 'Yes' && s.collected === undefined && due > 0 ? { collected: due.toFixed(2) } : {}) }))} />
+        {due > 0 && k.chargedParts === 'No' && <p className="border-l-4 border-yellow pl-3">The job sheet says to collect {money(due)}. Say why you did not, in your comments on the next page.</p>}
+        {k.chargedParts === 'Yes' && <>
+          <Field label="Amount collected (£)" className="max-w-xs"><Input type="number" min="0" step="0.01" value={k.collected} onChange={up('collected')} /></Field>
+          <Choice label="How did the customer pay?" options={PAY_METHODS} value={k.payMethod} onChange={up('payMethod')} /></>}
         <Choice label="Outcome" options={OUTCOMES} value={k.outcome} onChange={up('outcome')} />
         {k.outcome && k.outcome !== 'Fully Operational' && <p className="border-l-4 border-yellow pl-3">Submitting will re-raise a ticket with Tech Support.</p>}
       </>}
@@ -660,7 +701,7 @@ function Sheet({ c, onClose }) {
       <Part n="5" title="Parts Used" rows={[['Parts Used', tick(['No Parts Used','Parts Used'], k.partsAnswer || (k.partsUsed.length ? 'Parts Used' : 'No Parts Used'))], ...(k.partsUsed.length ? [['Parts', partList(k.partsUsed, k.usedQty)]] : [])]} />
       <Part n="6" title="Outcome" rows={[['Outcome', tick(OUTCOMES, k.outcome)]]} />
       <Part n="7" title="Root Cause / Responsibility" rows={[['Root Cause', tick(ROOT_CAUSES, k.rootCause)], ['Responsibility', tick(RESPONSIBILITY, k.responsibility)], ['Visit Avoidable?', tick(['Yes','No'], k.avoidable)], ['Fitter Comments', k.comments || 'None']]} />
-      <Part n="8" title="Also Recorded" rows={[['As on job sheet?', tick(['Yes','No'], k.asDescribed)], ['Parts charged?', tick(['Yes','No'], k.chargedParts)]]} />
+      <Part n="8" title="Also Recorded" rows={[['As on job sheet?', tick(['Yes','No'], k.asDescribed)], ['Parts charged?', tick(['Yes','No'], k.chargedParts)], ...(k.chargedParts === 'Yes' ? [['Amount collected', money(k.collected)], ['Paid by', k.payMethod]] : [])]} />
       {(k.photos?.before || k.photos?.after) && <div className="grid grid-cols-2 gap-4 mt-3">{['before','after'].map(s => k.photos[s] && <figure key={s} className="break-inside-avoid"><img src={k.photos[s]} alt={s + ' work'} /><figcaption className="text-xs text-mute">{s === 'before' ? 'Before work' : 'After work'}</figcaption></figure>)}</div>}
       <p className="text-xs text-mute mt-4">Fischer Future Heat UK. Printed {new Date().toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'short' })}</p>
     </div>
@@ -688,7 +729,7 @@ function Overview({ cases, tabs, go, openCall }) {
   return <div>
     <h2 className="text-2xl font-bold tracking-tight mb-4">Today</h2>
     <dl className="grid grid-cols-4 gap-2 border-t-2 border-ink">{stats.map(([k, v]) => <div key={k} className="border-b border-ink py-2"><dd className="text-2xl font-bold leading-none">{v}</dd><dt className="text-xs">{k}</dt></div>)}</dl>
-    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 mt-3">{TEAMS.filter(t => !['register','lead'].includes(t[0])).map(([id, label]) => <button type="button" key={id} disabled={!tabs.includes(id)} onClick={() => go(id)} className={cx('min-h-[72px] p-2 flex flex-col justify-between text-left enabled:hover:brightness-90', THEME[id].fill, THEME[id].on)}>
+    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 mt-3">{TEAMS.filter(t => !['register','lead','stock'].includes(t[0])).map(([id, label]) => <button type="button" key={id} disabled={!tabs.includes(id)} onClick={() => go(id)} className={cx('min-h-[72px] p-2 flex flex-col justify-between text-left enabled:hover:brightness-90', THEME[id].fill, THEME[id].on)}>
       <span className="flex justify-between items-start"><span className="text-2xl font-bold leading-none">{queueFor(id, cases).length}</span><Shape team={id} size={18} className="bg-current" /></span>
       <span className="font-bold text-sm">{label}</span></button>)}</div>
     <h3 className="font-bold mt-4 mb-1">All open calls</h3>
@@ -812,7 +853,7 @@ function CaseView({ may, onAmend, onProcure, c, team, split, cases, act, saveDra
     </div><div>
     {c.handover ? <Section title="Reason for call"><p className="text-lg mb-4">{c.fault}</p><Facts rows={[['Phone', c.phone], ['Address', ` ${c.postcode}`]]} /></Section> : <Section title="Job sheet">
       <p className="text-lg mb-4 max-w-2xl whitespace-pre-line">{c.fault}</p>
-      <Facts rows={[['Product', c.model], ['Issue', c.issue], ['Needed', c.needed], ['Required', c.remedy || 'Not set'], ['Chargeable', c.chargeable], ['Parts expected', partList(c.parts, c.qty) || 'None'], ['Phone', c.phone], ['Address', `${c.address || ''} ${c.postcode}`], ['Installed', fmt(c.installDate)], ['Visit', c.visits.length ? c.visits.map(v => `${fmt(v.date)} ${v.window || ''} ${v.fitter}`).join(', ') : 'Not booked'], ['Access notes', c.access || 'None'], ['Note for the fitter', c.fitterNote || 'None']]} />
+      <Facts rows={[['Product', c.model], ['Issue', c.issue], ['Needed', c.needed], ['Required', c.remedy || 'Not set'], ['Chargeable', c.chargeable], ...(chargeTotal(c) > 0 ? [['Collect from customer', money(chargeTotal(c))]] : []), ['Parts expected', partList(c.parts, c.qty) || 'None'], ['Phone', c.phone], ['Address', `${c.address || ''} ${c.postcode}`], ['Installed', fmt(c.installDate)], ['Visit', c.visits.length ? c.visits.map(v => `${fmt(v.date)} ${v.window || ''} ${v.fitter}`).join(', ') : 'Not booked'], ['Access notes', c.access || 'None'], ['Note for the fitter', c.fitterNote || 'None']]} />
       {c.calls?.length > 0 && <div className="mt-5"><h4 className="font-bold mb-1">Customer calls</h4><ul className="text-sm border-t-2 border-ink">{[...c.calls].reverse().map((x, i) => <li key={i} className="flex flex-wrap gap-x-4 py-1 border-b border-line"><span className="text-mute">{fmt(x.date)} {x.time}</span><b>{x.outcome}</b><span>{x.note}</span></li>)}</ul></div>}
       {may('diagnosis') && c.diagnosis?.length > 0 && <details className="mt-4"><summary className="cursor-pointer font-bold">Phone diagnosis ({c.diagnosis.length} steps)</summary><ul className="mt-2 text-sm">{c.diagnosis.map(d => <li key={d} className="py-1 border-b border-line">{d}</li>)}</ul></details>}
     </Section>}
@@ -1013,15 +1054,15 @@ function signOut() {
 const ADMIN = 'profile_30';
 const ROLES = [[ADMIN,'Tech Admin'],['profile_29','Tech Team'],['profile_32','Installations'],['profile_31','Warehouse'],['profile_33','Fitter']];
 const FEATURES = [
-  ['Screens', [['tech','Tech Support'],['installs','Installations'],['warehouse','Warehouse'],['engineer','Engineer'],['care','Customer Care'],['lead','Team Lead'],['register','RCA Register']]],
+  ['Screens', [['tech','Tech Support'],['installs','Installations'],['warehouse','Warehouse'],['stock','Stock Register'],['engineer','Engineer'],['care','Customer Care'],['lead','Team Lead'],['register','RCA Register']]],
   ['Parts of a call', [['diagnosis','Phone diagnosis'],['internal','Internal note (Tech Support)'],['installNote','Installations note'],['docs','Customer documents'],['history','History']]],
-  ['Actions', [['newCall','Raise a new call'],['amend','Amend ticket'],['reschedule','Change dates and fitter'],['procure','Ask Warehouse to procure parts'],['assign','Assign calls (needs Team Lead)'],['ownOnly','See only calls booked to them']]],
+  ['Actions', [['newCall','Raise a new call'],['amend','Amend ticket'],['reschedule','Change dates and fitter'],['procure','Ask Warehouse to procure parts'],['stockEdit','Add and change stock items, prices and quantities'],['assign','Assign calls (needs Team Lead)'],['ownOnly','See only calls booked to them']]],
 ];
 const DEFAULT_ACCESS = {
-  profile_30: ['tech','lead','engineer','register','diagnosis','internal','installNote','docs','history','newCall','amend','procure','assign'],
+  profile_30: ['tech','lead','engineer','register','stock','stockEdit','diagnosis','internal','installNote','docs','history','newCall','amend','procure','assign'],
   profile_29: ['tech','register','diagnosis','internal','installNote','docs','history','newCall','amend','procure'],
   profile_32: ['installs','installNote','reschedule','procure'],
-  profile_31: ['warehouse','diagnosis','docs','history'],
+  profile_31: ['warehouse','stock','stockEdit','diagnosis','docs','history'],
   profile_33: ['engineer','diagnosis','docs','history','ownOnly'],
 };
 let SAVED_ACCESS = {}, accessRec = null, accessAt = 0;
@@ -1032,7 +1073,7 @@ const ownCallsOnly = roles => { const known = roles.filter(r => DEFAULT_ACCESS[r
 const tabsFor = user => user ? TEAMS.map(t => t[0]).filter(id => can(user.profileKeys, id)) : TEAMS.map(t => t[0]);
 const isAdmin = user => !!user?.profileKeys.includes(ADMIN);
 // Sample mode has no sign-in, so the open screen stands in for the role.
-const SAMPLE_ROLE = { tech: 'profile_29', lead: ADMIN, installs: 'profile_32', warehouse: 'profile_31', engineer: 'profile_33' };
+const SAMPLE_ROLE = { tech: 'profile_29', lead: ADMIN, installs: 'profile_32', warehouse: 'profile_31', stock: 'profile_31', engineer: 'profile_33' };
 
 const SETTINGS = '/v1/objects/object_34/records';
 async function loadAccess(force) {
@@ -1157,8 +1198,12 @@ const getCustomer = async id => {
 const copyOf = c => c && ({ custRef: c.custRef, name: c.name, line1: c.line1, town: c.town, postcode: c.postcode, phone: c.phone, email: c.email, heatcare: !!c.heatcare });
 const saveCustStore = () => { try { sessionStorage.setItem('beacon.customers', JSON.stringify(custStore)); } catch {} };
 // Models kept in the Knack Products table are added to the app's product lists.
+const num = v => v == null || v === '' ? null : Number(v);
+const partRow = r => ({ kind: 'Part', rec: r.id, code: r.field_292_raw || '', name: r.field_293_raw || r.field_292_raw || '', group: r.field_522_raw || '', price: num(r.field_521_raw), stock: Number(r.field_460_raw) || 0, reorder: Number(r.field_523_raw) || 0, bin: r.field_524_raw || '' });
+const productRow = r => ({ kind: 'Product', rec: r.id, code: '', name: r.field_233_raw || '', group: PRODUCTS[r.field_234_raw] ? r.field_234_raw : 'Other', price: num(r.field_525_raw), stock: Number(r.field_526_raw) || 0, reorder: Number(r.field_527_raw) || 0, bin: '', maker: r.field_235_raw || '' });
 const loadProducts = () => cached('products', 30 * MIN, async () => {
   const data = await get('object_14');
+  REGISTER.products = data.records.map(productRow).filter(p => p.name);
   return Object.fromEntries(data.records.map(r => {
     const model = r.field_233_raw, group = PRODUCTS[r.field_234_raw] ? r.field_234_raw : 'Other';
     if (model && !PRODUCTS[group].models.includes(model)) PRODUCTS[group].models.push(model);
@@ -1179,14 +1224,14 @@ async function productsOf(cust) {
 }
 
 // Bookings, parts, call log and history travel together in one Knack field (Booking Data).
-const BOOKING = ['internal', 'fault', 'needed', 'remedy', 'chargeable', 'parts', 'qty', 'partsStatus', 'partsDate', 'holdDate', 'releaseDate', 'proposed', 'visits', 'calls', 'access', 'agreed', 'rejected', 'declineReason', 'history', 'check', 'rca', 'closed', 'parent', 'fitterNote', 'installNote', 'moved'];
+const BOOKING = ['internal', 'fault', 'needed', 'remedy', 'chargeable', 'parts', 'qty', 'partsStatus', 'partsDate', 'holdDate', 'releaseDate', 'proposed', 'visits', 'calls', 'access', 'agreed', 'rejected', 'declineReason', 'history', 'check', 'rca', 'closed', 'parent', 'fitterNote', 'installNote', 'moved', 'prices'];
 const composeNotes = (fault, diagnosis = [], parts = [], qty = {}) => [fault, diagnosis.length ? `Phone diagnosis:\n${diagnosis.join('\n')}` : '', parts.length ? `Parts: ${parts.map(n => `${n} x${qty[n] || 1}`).join('; ')}` : ''].filter(Boolean).join('\n\n');
 const PARTS_STATUS = { check: 'To check', allocated: 'Allocated', none: 'Not needed', hold: 'On hold' };
 const pack = data => encodeURIComponent(JSON.stringify(data));
 const unpack = raw => { try { return JSON.parse(decodeURIComponent(raw || '')) || {}; } catch { return {}; } };
 
 // Readable copy of the checklist for anyone looking at the record in Knack.
-const fitterText = k => [['Dated', fmt(k.date)], ['Type of work', k.workType], ['Reason for visit', k.reason], ['Fault found', k.faultFound], ['Fault category', k.faultCategory], ['Fault description', k.faultText], ['As on job sheet', k.asDescribed], ['Work carried out', k.work.join(', ')], ['Parts used', partList(k.partsUsed, k.usedQty) || 'None'], ['Parts charged', k.chargedParts], ['Outcome', k.outcome], ['Root cause', k.rootCause], ['Responsibility', k.responsibility], ['Visit avoidable', k.avoidable], ['Fitter comments', k.comments || 'None']].map(([a, b]) => `${a}: ${b}`).join('\n');
+const fitterText = k => [['Dated', fmt(k.date)], ['Type of work', k.workType], ['Reason for visit', k.reason], ['Fault found', k.faultFound], ['Fault category', k.faultCategory], ['Fault description', k.faultText], ['As on job sheet', k.asDescribed], ['Work carried out', k.work.join(', ')], ['Parts used', partList(k.partsUsed, k.usedQty) || 'None'], ['Parts charged', k.chargedParts], ...(k.chargedParts === 'Yes' ? [['Amount collected', money(k.collected)], ['Paid by', k.payMethod]] : []), ['Outcome', k.outcome], ['Root cause', k.rootCause], ['Responsibility', k.responsibility], ['Visit avoidable', k.avoidable], ['Fitter comments', k.comments || 'None']].map(([a, b]) => `${a}: ${b}`).join('\n');
 
 // A photo is uploaded first, then its id is written to the record.
 async function uploadPhoto(dataUrl, name) {
@@ -1244,14 +1289,15 @@ async function loadLive() {
   const reference = cached('reference', 10 * MIN, async () => {
     const [team, parts, fitters] = await Promise.all([knackFetch(`${TEAM}?rows_per_page=100`), knackFetch('/v1/objects/object_19/records?rows_per_page=1000'), knackFetch('/v1/objects/object_33/records?rows_per_page=100').catch(() => ({ records: [] }))]);
     await loadProducts().catch(() => {});
+    // The register is built here, once per load of the reference data, so local changes are not overwritten from a cached copy.
+    REGISTER.parts = parts.records.map(partRow).filter(p => p.name);
+    REGISTER.live = true;
+    syncParts();
     return { team, parts, fitters };
   });
-  const [{ team, parts, fitters }, calls] = await Promise.all([reference, knackFetch(`${CALLS}?rows_per_page=1000`)]);
+  const [{ team, fitters }, calls] = await Promise.all([reference, knackFetch(`${CALLS}?rows_per_page=1000`)]);
   const names = fitters.records.map(r => [r.field_488_raw?.first, r.field_488_raw?.last].filter(Boolean).join(' ')).filter(Boolean);
   if (names.length) FITTERS.splice(0, FITTERS.length, ...names);
-  Object.keys(STOCK).forEach(n => delete STOCK[n]);
-  // Part Name, or Part Code if the name was left blank.
-  parts.records.forEach(r => { STOCK[partKey(r.field_293_raw || r.field_292_raw)] = Number(r.field_460_raw) || 0; });
   const members = team.records.map(r => ({ id: r.id, name: [r.field_436_raw?.first, r.field_436_raw?.last].filter(Boolean).join(' ') })).filter(m => m.name);
   // Calls raised from now on carry a copy of the contact details, so Knack is asked only for older calls.
   const withCopy = Object.fromEntries(calls.records.filter(r => unpack(r.field_483_raw).cust).map(r => [linked(r.field_401_raw), { id: linked(r.field_401_raw), ...unpack(r.field_483_raw).cust }]));
@@ -1264,15 +1310,146 @@ async function loadLive() {
 // Blank values are left out so Knack keeps its own empty state.
 const saveCall = (values, rec) => knackFetch(rec ? `${CALLS}/${rec}` : CALLS, { method: rec ? 'PUT' : 'POST', body: JSON.stringify(Object.fromEntries(Object.entries(values).filter(([, v]) => v !== '' && v !== undefined))) });
 
+/* ---------- Stock register: changes, movements and issuing parts ---------- */
+const STOCK_OBJECT = { Part: ['object_19', 'field_460'], Product: ['object_14', 'field_526'] };
+const MOVEMENTS = '/v1/objects/object_35/records';
+// Every change to a quantity is also written to the movement log.
+async function logMove(it, change, balance, reason, ref, who) {
+  MOVES.unshift({ date: today(), item: it.name, kind: it.kind, change, balance, reason, ref: ref || '', by: who });
+  if (!it.rec) return;
+  delete memo.moves;
+  try { await knackFetch(MOVEMENTS, { method: 'POST', body: JSON.stringify({ field_528: it.name, field_529: it.kind, field_530: change, field_531: balance, field_532: reason, ...(ref && { field_533: ref }), field_534: who }) }); }
+  catch (e) { throw new Error(`The quantity changed but the movement was not logged. ${e.message}`); }
+}
+// Reads the record first, so the change is based on the real quantity and not an older copy.
+async function adjustStock(it, { delta, set }, reason, ref, who) {
+  const [object, field] = STOCK_OBJECT[it.kind], url = `/v1/objects/${object}/records/${it.rec}`;
+  const before = it.rec ? Number((await knackFetch(url))[field + '_raw']) || 0 : it.stock;
+  const after = Math.max(0, set ?? before + delta);
+  if (it.rec) await knackFetch(url, { method: 'PUT', body: JSON.stringify({ [field]: after }) });
+  it.stock = after; syncParts();
+  await logMove(it, after - before, after, reason, ref, who);
+  return after;
+}
+// Add or change a part or product. Opening stock is logged as received.
+async function saveItem(it, v, who) {
+  const isPart = it.kind === 'Part', body = isPart
+    ? { field_292: v.code, field_293: v.name, field_522: v.group, field_521: v.price === '' ? undefined : String(v.price), field_523: v.reorder === '' ? undefined : Number(v.reorder), field_524: v.bin, ...(it.isNew && v.stock !== '' && { field_460: Number(v.stock) }) }
+    : { field_233: v.name, field_234: v.group, field_525: v.price === '' ? undefined : String(v.price), field_527: v.reorder === '' ? undefined : Number(v.reorder), ...(it.isNew && v.stock !== '' && { field_526: Number(v.stock) }) };
+  const clean = Object.fromEntries(Object.entries(body).filter(([, x]) => x !== undefined && x !== ''));
+  const [object] = STOCK_OBJECT[it.kind];
+  let rec = it.rec;
+  if (LIVE_STOCK()) {
+    const made = await knackFetch(rec ? `/v1/objects/${object}/records/${rec}` : `/v1/objects/${object}/records`, { method: rec ? 'PUT' : 'POST', body: JSON.stringify(clean) });
+    rec = rec || made.id || made.record?.id;
+  }
+  const row = { ...it, rec, code: v.code || '', name: v.name, group: v.group, price: v.price === '' ? null : Number(v.price), reorder: Number(v.reorder) || 0, bin: v.bin || '' };
+  if (it.isNew) row.stock = Number(v.stock) || 0;
+  delete row.isNew;
+  if (!isPart && v.name && !PRODUCTS[v.group].models.includes(v.name)) PRODUCTS[v.group].models.push(v.name);
+  const list = isPart ? REGISTER.parts : REGISTER.products, at = list.indexOf(it);
+  if (at >= 0) list[at] = row; else list.push(row);
+  syncParts();
+  if (it.isNew && row.stock > 0) await logMove(row, row.stock, row.stock, 'Received', 'Opening stock', who);
+  return row;
+}
+const LIVE_STOCK = () => !!REGISTER.live;
+// Parts leave stock when Warehouse issues them to a call.
+async function issueParts(c, changes, who) {
+  const problems = [];
+  for (const n of changes.parts || []) {
+    const it = isReplacement(n) ? REGISTER.products.find(p => partKey(p.name) === partKey(n.slice(12))) : REGISTER.parts.find(p => partKey(p.name || p.code) === partKey(n));
+    if (!it) { problems.push(`${n} is not in the register`); continue; }
+    try { await adjustStock(it, { delta: -(isReplacement(n) ? 1 : Number(changes.qty?.[n]) || 1) }, 'Used on job', ticket(c.id), who); } catch (e) { problems.push(`${n}: ${e.message}`); }
+  }
+  return problems;
+}
+
 const newCallValues = (f, diagnosis, resolved) => ({
   field_401: [f.customerId], field_252: 'Tech Support', field_253: resolved ? 'Closed' : 'Waiting for dates', field_254: f.issue, field_459: f.model,
   field_255: [f.fault, diagnosis.length ? `Phone diagnosis:\n${diagnosis.join('\n')}` : '', f.parts.length ? `Parts: ${f.parts.map(n => `${n} x${f.qty[n] || 1}`).join('; ')}` : ''].filter(Boolean).join('\n\n'),
-  field_484: f.internal, field_483: pack({ cust: f.copy, internal: f.internal, installDate: f.installDate, installer: f.installer, holdDate: f.procure ? today() : undefined, history: [{ date: today(), text: resolved ? 'Resolved on the phone' : 'Date requested from Installations' + (f.procure ? '. Warehouse asked to procure parts' : '') }] }),
+  field_484: f.internal, field_483: pack({ cust: f.copy, internal: f.internal, prices: f.prices, installDate: f.installDate, installer: f.installer, holdDate: f.procure ? today() : undefined, history: [{ date: today(), text: resolved ? 'Resolved on the phone' : 'Date requested from Installations' + (f.procure ? '. Warehouse asked to procure parts' : '') }] }),
   field_256: resolved ? '' : f.remedy, field_257: f.needed, field_258: f.chargeable, field_259: resolved || !f.parts.length ? 'Not needed' : f.procure ? 'On hold' : 'To check', field_426: resolved,
 });
 
 // Beacon mark: a lamp on a tower, built from the three primary shapes.
 const Mark = ({ size = 28 }) => <svg width={size} height={size} viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" fill="#141414" /><circle cx="24" cy="14" r="8" fill="#F2B705" /><path d="M17 40 L21 24 H27 L31 40 Z" fill="#D52B1E" /><rect x="10" y="40" width="28" height="4" fill="#1D4E9E" /></svg>;
+
+/* ---------- Stock register screen ---------- */
+const ADJUST_REASONS = ['Received','Returned','Damaged or lost','Stock count','Other'];
+const stockState = it => it.stock <= 0 ? ['Out', 'red'] : it.reorder > 0 && it.stock <= it.reorder ? ['Low', 'yellow'] : ['In stock', 'plain'];
+const blankItem = kind => ({ kind, rec: null, code: '', name: '', group: kind === 'Part' ? '' : 'Heaters', price: null, stock: 0, reorder: 0, bin: '', isNew: true });
+const loadMoves = live => live ? cached('moves', 2 * MIN, async () => (await knackFetch(`${MOVEMENTS}?rows_per_page=100&sort_field=field_536&sort_order=desc`)).records.map(r => ({ date: isoOf(r.field_536_raw) || '', item: r.field_528_raw || '', kind: r.field_529_raw || '', change: Number(r.field_530_raw) || 0, balance: Number(r.field_531_raw) || 0, reason: r.field_532_raw || '', ref: r.field_533_raw || '', by: r.field_534_raw || '' }))) : Promise.resolve([...MOVES]);
+
+function StockRegister({ live, canEdit, who, notify }) {
+  const [, tick] = useState(0), bump = () => tick(n => n + 1);
+  const [kind, setKind] = useState('Parts'), [q, setQ] = useState(''), [group, setGroup] = useState('All'), [lowOnly, setLowOnly] = useState(false);
+  const [form, setForm] = useState(null), [adj, setAdj] = useState(null), [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const [moves, setMoves] = useState(null);
+  const isPart = kind === 'Parts', itemKind = isPart ? 'Part' : 'Product';
+  const list = isPart ? REGISTER.parts : REGISTER.products;
+  const groups = isPart ? ['Electrical', 'Plumbing'] : Object.keys(PRODUCTS);
+  const catOf = it => it.group || (isPart ? tradeOf(it.name) : '') || 'Not set';
+  const rows = list.filter(it => (group === 'All' || catOf(it) === group) && (!lowOnly || stockState(it)[0] !== 'In stock') && [it.name, it.code, it.bin].join(' ').toLowerCase().includes(q.trim().toLowerCase())).sort((a, b) => a.name.localeCompare(b.name));
+  useEffect(() => { if (kind === 'Movements') { setMoves(null); loadMoves(live).then(setMoves).catch(e => setError(e.message)); } }, [kind]);
+  const worth = list.reduce((s, it) => s + (it.price || 0) * it.stock, 0);
+  const run = async (work, done) => {
+    if (busy) return; setBusy(true); setError('');
+    try { await work(); notify(done); setForm(null); setAdj(null); } catch (e) { setError(e.message); }
+    setBusy(false); bump();
+  };
+  const startAdjust = it => { setForm(null); setAdj({ it, reason: 'Received', qty: '', dir: 'Add' }); setError(''); };
+  const startForm = it => { setAdj(null); setForm({ it, code: it.code, name: it.name, group: it.group, price: it.price ?? '', reorder: it.reorder || '', bin: it.bin, stock: '' }); setError(''); };
+  const change = adj && (adj.reason === 'Stock count' ? { set: Number(adj.qty) } : { delta: (adj.reason === 'Damaged or lost' || (adj.reason === 'Other' && adj.dir === 'Remove') ? -1 : 1) * (Number(adj.qty) || 0) });
+  const after = adj && adj.qty !== '' ? Math.max(0, change.set ?? adj.it.stock + change.delta) : null;
+  const dupe = form && list.some(x => x !== form.it && partKey(x.name) === partKey(form.name));
+  const formOk = form && form.name.trim() && form.group && !dupe && (!isPart || form.code.trim());
+  return <main className="p-3 space-y-3 max-w-6xl mx-auto">
+    <div className="border-b-2 border-ink pb-3 flex flex-wrap items-end justify-between gap-3">
+      <div><h2 className="text-3xl font-bold tracking-tight">Stock register</h2><p>Parts and products are kept apart. Prices are what the customer pays when a call is chargeable.</p></div>
+      {canEdit && kind !== 'Movements' && <Button variant="accent" onClick={() => { setAdj(null); setForm({ it: blankItem(itemKind), code: '', name: '', group: isPart ? '' : 'Heaters', price: '', reorder: '', bin: '', stock: '' }); setError(''); }}>{isPart ? 'Add part' : 'Add product'}</Button>}
+    </div>
+    <div className="flex flex-wrap gap-2" role="group" aria-label="Register section">{['Parts', 'Products', 'Movements'].map(k => <button type="button" key={k} aria-pressed={kind === k} onClick={() => { setKind(k); setGroup('All'); setForm(null); setAdj(null); setError(''); }} className={cx('min-h-[44px] px-4 border-2 border-ink font-bold', kind === k ? 'bg-ink text-paper' : 'bg-white hover:bg-paper')}>{k}{k !== 'Movements' && ` ${(k === 'Parts' ? REGISTER.parts : REGISTER.products).length}`}</button>)}</div>
+    {error && <p role="alert" className="font-bold text-red">{error}</p>}
+    {form && <form className="border-2 border-ink bg-white p-3 space-y-3" onSubmit={e => { e.preventDefault(); if (formOk) run(() => saveItem(form.it, form, who).then(() => { setGroup('All'); }), `${form.name} saved.`); }}>
+      <h3 className="font-bold">{form.it.isNew ? `Add ${isPart ? 'part' : 'product'}` : `Change ${form.it.name}`}</h3>
+      <div className="grid sm:grid-cols-3 gap-3">
+        {isPart && <Field label="Part code"><Input value={form.code} onChange={v => setForm({ ...form, code: v })} /></Field>}
+        <Field label={isPart ? 'Part name' : 'Model'} hint={dupe ? 'That name is already in the register.' : ''}><Input value={form.name} onChange={v => setForm({ ...form, name: v })} /></Field>
+        <Field label={isPart ? 'Category' : 'Product group'}><Select value={form.group} onChange={v => setForm({ ...form, group: v })} options={groups} /></Field>
+        <Field label="Price (£)" hint="Per unit, as the customer pays it."><Input type="number" min="0" step="0.01" value={form.price} onChange={v => setForm({ ...form, price: v })} /></Field>
+        <Field label="Reorder level" hint="Shown as Low at or below this."><Input type="number" min="0" step="1" value={form.reorder} onChange={v => setForm({ ...form, reorder: v })} /></Field>
+        {isPart && <Field label="Bin location"><Input value={form.bin} onChange={v => setForm({ ...form, bin: v })} /></Field>}
+        {form.it.isNew && <Field label="Opening stock"><Input type="number" min="0" step="1" value={form.stock} onChange={v => setForm({ ...form, stock: v })} /></Field>}
+      </div>
+      <div className="flex gap-3"><Button type="submit" variant="accent" disabled={!formOk || busy}>{busy ? 'Saving' : 'Save'}</Button><Button variant="outline" onClick={() => setForm(null)}>Cancel</Button></div>
+    </form>}
+    {adj && <form className="border-2 border-ink bg-white p-3 space-y-3" onSubmit={e => { e.preventDefault(); if (after !== null && !(adj.qty === '' || Number(adj.qty) < 0)) run(() => adjustStock(adj.it, change, adj.reason, '', who), `${adj.it.name}: now ${after} in stock.`); }}>
+      <h3 className="font-bold">Change quantity: {adj.it.name} <span className="font-normal">(now {adj.it.stock})</span></h3>
+      <Choice label="Reason" options={ADJUST_REASONS} value={adj.reason} onChange={v => setAdj({ ...adj, reason: v })} />
+      {adj.reason === 'Other' && <Choice label="Direction" options={['Add', 'Remove']} value={adj.dir} onChange={v => setAdj({ ...adj, dir: v })} />}
+      <Field label={adj.reason === 'Stock count' ? 'Quantity counted' : 'Quantity'} className="max-w-xs"><Input type="number" min="0" step="1" value={adj.qty} onChange={v => setAdj({ ...adj, qty: v })} /></Field>
+      {after !== null && <p className="font-bold">New quantity: {after}</p>}
+      <div className="flex gap-3"><Button type="submit" variant="accent" disabled={after === null || busy}>{busy ? 'Saving' : 'Record'}</Button><Button variant="outline" onClick={() => setAdj(null)}>Cancel</Button></div>
+    </form>}
+    {kind === 'Movements' ? <div className="overflow-x-auto bg-white border-2 border-ink"><table className="w-full text-left text-sm"><thead><tr className="border-b-2 border-ink">{['Date', 'Item', 'Type', 'Change', 'Balance', 'Reason', 'Reference', 'By'].map(h => <th key={h} className="px-2 py-1">{h}</th>)}</tr></thead>
+      <tbody>{(moves || []).map((m, i) => <tr key={i} className="border-b border-line"><td className="px-2 py-1">{fmt(m.date)}</td><td className="px-2">{m.item}</td><td className="px-2">{m.kind}</td><td className="px-2 font-bold">{m.change > 0 ? '+' : ''}{m.change}</td><td className="px-2">{m.balance}</td><td className="px-2">{m.reason}</td><td className="px-2">{m.ref}</td><td className="px-2">{m.by}</td></tr>)}</tbody></table>
+      {moves === null && <p className="p-3 text-sm">Loading.</p>}{moves && !moves.length && <p className="p-3 text-sm">No movements recorded yet.</p>}</div> : <>
+      <div className="flex flex-wrap items-center gap-2">
+        <input type="search" aria-label="Search the register" placeholder={isPart ? 'Search name, code, bin' : 'Search model'} className={cx(fieldCls, 'min-h-[36px] text-sm max-w-xs')} value={q} onChange={e => setQ(e.target.value)} />
+        {['All', ...groups].map(g => <button type="button" key={g} aria-pressed={group === g} onClick={() => setGroup(g)} className={cx('min-h-[36px] px-3 border text-sm font-bold', group === g ? 'bg-ink text-paper border-ink' : 'bg-white border-line hover:border-ink')}>{g}</button>)}
+        <label className="flex items-center gap-2 text-sm font-bold min-h-[36px]"><input type="checkbox" className="w-5 h-5" checked={lowOnly} onChange={e => setLowOnly(e.target.checked)} />Low or out only</label>
+        <span className="ml-auto text-sm">{rows.length} shown · stock value {money(worth)}</span></div>
+      <div className="overflow-x-auto bg-white border-2 border-ink"><table className="w-full text-left text-sm"><thead><tr className="border-b-2 border-ink">{[isPart ? 'Code' : '', isPart ? 'Part' : 'Model', isPart ? 'Category' : 'Group', 'Price', 'In stock', 'Reorder at', isPart ? 'Bin' : '', 'Status', ''].filter((h, i) => h || i === 8 || (i === 0 && isPart)).map((h, i) => <th key={h + i} className="px-2 py-1">{h}</th>)}</tr></thead>
+        <tbody>{rows.map(it => { const [label, tone] = stockState(it); return <tr key={it.rec || it.name} className="border-b border-line">
+          {isPart && <td className="px-2 py-1 whitespace-nowrap">{it.code || 'No code'}</td>}<td className="px-2 font-bold">{it.name}</td><td className="px-2">{catOf(it)}</td>
+          <td className="px-2 whitespace-nowrap">{it.price != null ? money(it.price) : <span className="text-red font-bold">No price</span>}</td><td className="px-2 font-bold">{it.stock}</td><td className="px-2">{it.reorder || ''}</td>{isPart && <td className="px-2">{it.bin}</td>}
+          <td className="px-2"><Badge tone={tone}>{label}</Badge></td>
+          <td className="px-2 whitespace-nowrap text-right">{canEdit && <><Button variant="outline" size="sm" onClick={() => startAdjust(it)}>Quantity</Button> <Button variant="ghost" size="sm" onClick={() => startForm(it)}>Edit</Button></>}</td></tr>; })}</tbody></table>
+        {!rows.length && <p className="p-3 text-sm">{list.length ? 'Nothing matches these filters.' : `No ${isPart ? 'parts' : 'products'} in the register yet.`}</p>}</div>
+      {!canEdit && <p className="text-sm text-mute">Your role can look at the register but not change it.</p>}</>}
+  </main>;
+}
 
 /* ---------- App ---------- */
 const queueFor = (team, cases) => cases.filter(c => team === 'warehouse' ? c.partsStatus === 'hold' && !['triage','rca','care','closed'].includes(c.stage) : team === 'installs' ? c.stage === 'dates' || needsSecondVisit(c) : stageOf(c).team === team).sort((a, b) => a.raised.localeCompare(b.raised) || a.id - b.id);
@@ -1333,10 +1510,13 @@ const [view, setView] = useState('To book');
   }) : patch(id, { assignee: name || undefined }, name ? `Assigned to ${name} by ${user?.name || TEAM_LEAD}` : 'Unassigned');
   const open = id => { setSel(id); setCreating(false); scrollTo(0, 0); };
   const change = (c, changes, text) => {
-    if (!live) { patch(c.id, changes, text); return setNotice(`${ticket(c.id)}: ${text}.`); }
+    if (changes.parts) changes = { ...changes, prices: priceMap(changes.parts, c.prices) };
+    const issuing = changes.partsStatus === 'allocated' && c.partsStatus !== 'allocated';
+    if (!live) { const problems = issuing ? issueParts(c, changes, 'Warehouse') : null; patch(c.id, changes, text); return setNotice(`${ticket(c.id)}: ${text}.`); }
     return send(async () => {
-      try { await updateCall(c, changes, text, user.name); } finally { await refresh(); }
-      setNotice(`${ticket(c.id)}: ${text}.`);
+      let problems = [];
+      try { await updateCall(c, changes, text, user.name); if (issuing) problems = await issueParts(c, changes, user.name); } finally { await refresh(); }
+      setNotice(`${ticket(c.id)}: ${text}.${problems.length ? ` Stock not updated: ${problems.join('. ')}` : ''}`);
     });
   };
   const act = (changes, text) => change(current, changes, text);
@@ -1416,7 +1596,7 @@ const [view, setView] = useState('To book');
       {live && loading && <p className="px-6 py-2">Loading from Knack.</p>}
       {loadError && <p role="alert" className="bg-red text-white px-6 py-2">Could not load from Knack. {loadError} <button type="button" className="underline font-bold" onClick={refresh}>Try again</button></p>}
       {storageError && <p role="alert" className="bg-red text-white px-6 py-2">This device is out of storage. Changes will be lost if the page is closed.</p>}
-      {team === 'access' ? <AccessPanel onSave={async next => { try { await saveAccess(next); await refresh(); setNotice('Access saved.'); return true; } catch (e) { setNotice(`Not saved. ${e.message}`); return false; } }} /> : team === 'register' ? <Register cases={db.cases} open={id => { setTeam('tech'); open(id); }} /> : team === 'lead' && !current ? <TeamLead cases={db.cases} status={leadStatus} setStatus={setLeadStatus} team={leadTeam} setTeam={setLeadTeam} member={leadMember} setMember={setLeadMember} assign={assign} canAssign={may('assign')} members={members} live={live} query={query} setQuery={setQuery} openCall={open} reset={reset} /> : (() => {
+      {team === 'access' ? <AccessPanel onSave={async next => { try { await saveAccess(next); await refresh(); setNotice('Access saved.'); return true; } catch (e) { setNotice(`Not saved. ${e.message}`); return false; } }} /> : team === 'stock' ? <StockRegister live={live} canEdit={may('stockEdit')} who={user?.name || 'Warehouse'} notify={setNotice} /> : team === 'register' ? <Register cases={db.cases} open={id => { setTeam('tech'); open(id); }} /> : team === 'lead' && !current ? <TeamLead cases={db.cases} status={leadStatus} setStatus={setLeadStatus} team={leadTeam} setTeam={setLeadTeam} member={leadMember} setMember={setLeadMember} assign={assign} canAssign={may('assign')} members={members} live={live} query={query} setQuery={setQuery} openCall={open} reset={reset} /> : (() => {
         const lead = team === 'lead';
         const kb = team === 'tech' || lead;
         const side = kb || team === 'installs';
